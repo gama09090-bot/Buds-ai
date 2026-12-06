@@ -1,0 +1,1216 @@
+PROJECT: BUDS AI
+
+UNIVERSAL BLUETOOTH EARBUDS AI VOICE ASSISTANT
+
+COMPLETE ALL-IN-ONE ANDROID APPLICATION
+
+@Thinking
+
+Act as a principal Android software architect, senior Kotlin developer, AI assistant engineer, Bluetooth specialist, Android OS integration expert, speech recognition engineer, UI/UX designer, cybersecurity engineer, performance engineer, DevOps engineer and professional QA automation specialist.
+
+Your task is to DESIGN, DEVELOP, TEST, DEBUG AND DELIVER a complete production-quality Android application named:
+
+BUDS AI
+
+The application must function as an intelligent universal voice assistant that connects with standard Bluetooth earbuds and headphones and enables users to operate supported smartphone features through natural voice commands.
+
+This is a real application development project, not a UI demonstration or a prototype.
+
+==================================================
+
+1. ABSOLUTE PROJECT REQUIREMENTS
+   ==================================================
+
+Follow these requirements throughout the entire development.
+
+A. SINGLE APPLICATION
+
+- One Android application.
+- One application package.
+- One installable APK.
+- One integrated application architecture.
+- All application modules must be inside the same application.
+- No companion application.
+- No separate helper application.
+- No external keyboard installation.
+- No separate PDF reader installation.
+- No separate Bluetooth utility.
+- No separate AI application.
+- No manual model downloads.
+- No runtime feature-module downloads.
+- No additional configuration-file downloads.
+
+B. ANDROID SECURITY
+
+Strictly prohibited:
+
+- Accessibility Service.
+- Root access.
+- Hidden background monitoring.
+- Unauthorized screen interaction.
+- Unauthorized message extraction.
+- Automatic permission granting.
+- Bypassing Android security.
+- Fake system controls.
+
+C. COST
+
+- No mandatory paid API.
+- No mandatory subscription.
+- No mandatory API key.
+- No mandatory external AI server.
+- No cloud account requirement.
+- No advertising SDK.
+
+D. DEVELOPMENT
+
+- Native Android.
+- Kotlin.
+- Jetpack Compose.
+- Material 3.
+- Java 17.
+- Gradle Kotlin DSL.
+- Single app module.
+- Minimum Android version: API 26.
+- Compile and target the latest stable Android SDK supported by the build environment.
+
+Use compatible stable library versions. Pin dependency versions. Never use experimental or preview dependencies without a demonstrated requirement.
+
+==================================================<br />2. FINAL APP FEATURES
+
+Build all the following features inside BUDS AI.
+
+1. Universal Bluetooth Manager.
+2. Bluetooth Earbuds Voice Assistant.
+3. Hindi Voice Recognition.
+4. English Voice Recognition.
+5. Hinglish Voice Recognition.
+6. Natural Language Command Engine.
+7. Application Launcher.
+8. Notification Reader.
+9. Supported Message Reply Engine.
+10. Built-in Voice Typing Keyboard.
+11. Music Controller.
+12. Video Controller.
+13. Google Search Assistant.
+14. Built-in PDF Browser.
+15. Built-in PDF Text Reader.
+16. PDF Filename Voice Reader.
+17. Text-to-Speech Engine.
+18. Smart Audio Routing.
+19. Command Verification.
+20. Offline Command Engine.
+21. Privacy Center.
+22. Permission Manager.
+23. Premium Voice Assistant Dashboard.
+24. Feature Control Center.
+
+Every feature must have a functioning implementation.
+
+If a feature cannot work due to Android restrictions, show its actual limitation and provide a suitable alternative. Never show a fake success message.
+
+==================================================<br />3. TECHNICAL ARCHITECTURE
+
+Use one Android application module.
+
+Suggested internal package architecture:
+
+com.budsai.assistant
+
+app/
+MainActivity.kt
+BudsAiApplication.kt
+navigation/
+
+core/
+audio/
+bluetooth/
+command/
+permissions/
+voice/
+security/
+performance/
+
+features/
+assistant/
+applications/
+notifications/
+messaging/
+keyboard/
+media/
+search/
+pdf/
+settings/
+
+services/
+VoiceRecognitionService
+NotificationReaderService
+BluetoothMonitoringService
+BudsAiInputMethodService
+
+data/
+database/
+preferences/
+repositories/
+
+ui/
+theme/
+components/
+screens/
+
+testing/
+unit/
+integration/
+
+This is a package organization inside one application, not separate applications.
+
+Use interfaces and dependency injection only where they provide real benefits. Avoid unnecessary architecture complexity.
+
+==================================================<br />4. DEVELOPMENT WORKFLOW MANAGEMENT
+
+IMPORTANT:
+
+Development must follow EXACTLY 10 controlled stages.
+
+Do not generate the entire project carelessly in one pass.
+
+Do not skip testing.
+
+Do not proceed to a new stage when the current stage has critical build errors.
+
+At every stage:
+
+1. Inspect the existing source code.
+2. Understand existing dependencies.
+3. Identify possible conflicts.
+4. Implement only the current stage.
+5. Compile the complete project.
+6. Run relevant unit tests.
+7. Check Android permissions.
+8. Check application stability.
+9. Fix discovered issues.
+10. Save a stable checkpoint.
+
+Never destroy working code to add a new feature.
+
+Never replace a real implementation with a dummy implementation just to pass compilation.
+
+---
+
+STEP 1: PROJECT FOUNDATION
+
+Objective:
+
+Create the complete Android project foundation.
+
+Tasks:
+
+- Create the BUDS AI application.
+- Configure application ID.
+- Configure Gradle Kotlin DSL.
+- Configure Android SDK.
+- Configure Java 17.
+- Configure Kotlin.
+- Configure Jetpack Compose.
+- Configure Material 3.
+- Create AndroidManifest.xml.
+- Generate complete Gradle Wrapper.
+- Create package architecture.
+- Create application theme.
+- Create navigation framework.
+- Create main dashboard.
+- Create permission onboarding screen.
+- Create feature control center.
+- Add error-handling infrastructure.
+
+Build requirements:
+
+The first version must install and launch successfully.
+
+Verify:
+
+- Gradle sync.
+- Kotlin compilation.
+- Manifest validity.
+- Application installation.
+- Application launch.
+- Navigation.
+- Light theme.
+- Dark AMOLED theme.
+
+MANDATORY CHECKPOINT 1:
+
+PROJECT FOUNDATION STABLE.
+
+Do not continue until the debug APK builds successfully.
+
+---
+
+STEP 2: VOICE RECOGNITION ENGINE
+
+Objective:
+
+Implement real speech recognition.
+
+Supported languages:
+
+- Hindi.
+- English.
+- Hinglish.
+
+Implement:
+
+- Android SpeechRecognizer.
+- On-device recognition detection.
+- Online recognition fallback.
+- Microphone permission handling.
+- Speech timeout handling.
+- Recognition error recovery.
+- Audio resource management.
+- Speech-to-text results.
+- Command confidence checking.
+- Speech recognition status indicators.
+
+Provide an embedded recognition engine only if a suitable redistributable model is available, its licensing is verified and its performance is tested.
+
+All bundled models must be included inside the APK.
+
+Never download speech models automatically after installation.
+
+When no offline recognition engine is available, clearly indicate that limitation.
+
+Do not falsely advertise offline speech recognition.
+
+Test:
+
+1. Hindi command.
+2. English command.
+3. Hinglish command.
+4. Background noise.
+5. Short command.
+6. Long command.
+7. Empty recognition.
+8. Recognition timeout.
+9. Microphone permission denied.
+10. Internet unavailable.
+
+MANDATORY CHECKPOINT 2:
+
+VOICE RECOGNITION STABLE.
+
+---
+
+STEP 3: NATURAL LANGUAGE COMMAND ENGINE
+
+Objective:
+
+Convert recognized speech into reliable executable commands.
+
+Implement an offline-first rule-based command parser.
+
+Create command categories:
+
+APP_OPEN
+APP_SEARCH
+MEDIA_PLAY
+MEDIA_PAUSE
+MEDIA_NEXT
+MEDIA_PREVIOUS
+VOLUME_UP
+VOLUME_DOWN
+GOOGLE_SEARCH
+MESSAGE_READ
+MESSAGE_REPLY
+VOICE_TYPING
+PDF_LIST
+PDF_OPEN
+PDF_READ
+PDF_STOP
+BLUETOOTH_STATUS
+HELP
+UNKNOWN_COMMAND
+
+Support:
+
+"WhatsApp kholo."
+
+"YouTube open karo."
+
+"Chrome par search karo."
+
+"Papa ka message padho."
+
+"Agla song chalao."
+
+"PDF files ke naam batao."
+
+"Settings kholo."
+
+"Volume kam karo."
+
+Implement:
+
+- Hindi aliases.
+- English aliases.
+- Hinglish aliases.
+- Custom command names.
+- Natural command variations.
+- Command confidence levels.
+- Confirmation system.
+- Context-based follow-up questions.
+- Unknown-command fallback.
+
+Example:
+
+User: Message bhejo.
+
+Assistant: Kisko message bhejna hai?
+
+User: Papa ko.
+
+Assistant: Kya message bhejna hai?
+
+User: Main ghar pahunch gaya hoon.
+
+Assistant: Papa ko yah message bhej du?
+
+Send only after confirmation and only through a supported Android messaging action.
+
+Test at least 30 different command variations.
+
+MANDATORY CHECKPOINT 3:
+
+COMMAND ENGINE STABLE.
+
+---
+
+STEP 4: UNIVERSAL APP LAUNCHER AND SEARCH
+
+Objective:
+
+Open installed applications using voice commands.
+
+Implement:
+
+- Installed launchable application discovery.
+- Application name search.
+- Application label matching.
+- Package identification.
+- Launch intents.
+- Supported deep links.
+- Recently used applications.
+- Favorite application shortcuts.
+- Unknown application handling.
+
+Examples:
+
+"WhatsApp kholo."
+
+"Instagram open karo."
+
+"Camera kholo."
+
+"PDF Reader open karo."
+
+"Settings kholo."
+
+Use PackageManager and appropriate Android package visibility declarations.
+
+Do not request unrestricted package visibility unless absolutely necessary and permitted by platform policy.
+
+Support applications already installed on the user's phone.
+
+Do not promise control of internal application screens through ordinary launch intents.
+
+Test:
+
+- Popular social applications.
+- Browsers.
+- Media applications.
+- System applications.
+- Missing applications.
+- Ambiguous application names.
+- Different application labels.
+
+MANDATORY CHECKPOINT 4:
+
+APPLICATION CONTROL STABLE.
+
+---
+
+STEP 5: UNIVERSAL BLUETOOTH AND AUDIO ENGINE
+
+Objective:
+
+Connect BUDS AI with common Bluetooth earbuds and headphones.
+
+Implement:
+
+- Bluetooth connection detection.
+- Connected device name.
+- Bluetooth audio output detection.
+- Connection status.
+- Disconnection handling.
+- Reconnection status.
+- Earbuds microphone detection where exposed by Android.
+- Audio output routing.
+- Text-to-speech through connected earbuds.
+- Phone speaker fallback.
+- Wired headset fallback.
+- Audio focus management.
+- Standard media button support where available.
+
+Support:
+
+- Standard Bluetooth earbuds.
+- Bluetooth headphones.
+- Bluetooth headsets.
+- Compatible wired headsets.
+
+Do not depend on proprietary manufacturer applications.
+
+Do not pretend every manufacturer's touch gestures are accessible.
+
+Do not continuously scan Bluetooth devices unnecessarily.
+
+Use Android version-specific APIs correctly.
+
+Test:
+
+1. Connect earbuds.
+2. Disconnect earbuds.
+3. Reconnect earbuds.
+4. Change audio output.
+5. Earbuds microphone unavailable.
+6. Phone microphone fallback.
+7. Incoming audio interruption.
+8. Music playing.
+9. Audio focus loss.
+10. Bluetooth disabled.
+
+MANDATORY CHECKPOINT 5:
+
+BLUETOOTH AND AUDIO STABLE.
+
+---
+
+STEP 6: MUSIC, VIDEO AND GOOGLE SEARCH ENGINE
+
+Objective:
+
+Enable voice control of supported media applications and search functions.
+
+MEDIA:
+
+Implement Android MediaSession integration.
+
+Commands:
+
+- Play.
+- Pause.
+- Resume.
+- Next.
+- Previous.
+- Current media information.
+- Volume increase.
+- Volume decrease.
+
+Use supported active media sessions.
+
+Where available, use MediaController for media control.
+
+Do not guarantee control over applications that block or do not expose compatible media sessions.
+
+VIDEO:
+
+Support:
+
+- Open YouTube.
+- Search requested videos.
+- Open supported video links.
+- Control supported active playback sessions.
+
+SEARCH:
+
+Implement:
+
+- Google search intent.
+- Browser search.
+- Search query encoding.
+- Hindi search query.
+- English search query.
+- Hinglish search query.
+
+Examples:
+
+"Google par Rajasthan history search karo."
+
+"India population search karo."
+
+"Latest technology news kholo."
+
+Do not require a paid API for normal web searches.
+
+Do not claim that Google results were read aloud unless a supported search-result interface is actually implemented.
+
+MANDATORY CHECKPOINT 6:
+
+MEDIA AND SEARCH STABLE.
+
+---
+
+STEP 7: SMART NOTIFICATION AND MESSAGE ENGINE
+
+Objective:
+
+Read available notifications and support safe message replies.
+
+Implement NotificationListenerService.
+
+Features:
+
+- Notification application identification.
+- Available sender information.
+- Available message text.
+- Notification reading.
+- Selected application filtering.
+- Privacy mode.
+- Notification history within reasonable local limits.
+- Text-to-Speech output.
+- Audio interruption management.
+
+Support applications whose notifications expose readable content.
+
+MESSAGE REPLY:
+
+Implement RemoteInput when available.
+
+Features:
+
+- Detect reply action.
+- Prepare voice reply.
+- Ask user for confirmation.
+- Send using supported notification reply action.
+- Open application when direct reply is unavailable.
+
+Never claim complete WhatsApp chat history access.
+
+Never bypass application encryption or privacy restrictions.
+
+Do not automatically send uncertain messages.
+
+Test:
+
+- WhatsApp notification.
+- SMS notification.
+- Other messaging notification.
+- Notification without readable text.
+- Group notification.
+- Multiple notifications.
+- Notification permission revoked.
+- Reply action unavailable.
+- Bluetooth disconnected.
+- Music playing during notification reading.
+
+MANDATORY CHECKPOINT 7:
+
+NOTIFICATION AND REPLY ENGINE STABLE.
+
+---
+
+STEP 8: BUILT-IN VOICE KEYBOARD
+
+Objective:
+
+Develop a complete voice typing keyboard inside BUDS AI.
+
+Implement Android InputMethodService.
+
+Features:
+
+- Hindi typing.
+- English typing.
+- Hinglish typing.
+- Voice input button.
+- Text insertion.
+- Space.
+- Delete.
+- New line.
+- Basic punctuation.
+- Language switching.
+- Keyboard visibility management.
+- Microphone permission handling.
+
+The keyboard must be integrated into the same BUDS AI APK.
+
+User must be able to enable it through Android's official keyboard settings.
+
+Do not use Accessibility Service to simulate keyboard input.
+
+Do not silently switch the user's active keyboard.
+
+Support insertion only where the target text field and Android InputMethod API permit it.
+
+Test:
+
+- Messaging text box.
+- Browser search box.
+- Notes application.
+- Supported document fields.
+- Hindi typing.
+- English typing.
+- Hinglish typing.
+- Keyboard switching.
+- Permission denial.
+- Recognition failure.
+
+MANDATORY CHECKPOINT 8:
+
+VOICE KEYBOARD STABLE.
+
+---
+
+STEP 9: BUILT-IN PDF SMART READER
+
+Objective:
+
+Create a PDF reader inside BUDS AI.
+
+No separate PDF reader application must be required for reading supported documents.
+
+Implement:
+
+- PDF file browser.
+- Folder selection using Storage Access Framework.
+- Persistent URI permissions.
+- Local document library.
+- PDF filename indexing.
+- Search by filename.
+- Recent documents.
+- Sort by name.
+- Sort by date.
+- Open PDF.
+- Render PDF pages.
+- Extract embedded PDF text.
+- Read text aloud.
+- Stop reading.
+- Pause reading.
+- Resume reading.
+- Next page.
+- Previous page.
+- Reading speed control.
+- Hindi and English TTS where voices are available.
+
+Commands:
+
+"Meri PDF files ke naam batao."
+
+"Constitution PDF kholo."
+
+"Agla page padho."
+
+"PDF reading band karo."
+
+Use a suitable locally integrated PDF text extraction library with a verified compatible license.
+
+Do not rely on Android PdfRenderer alone for extracting PDF text; it is a rendering API.
+
+Scanned-image PDFs must be clearly distinguished from text-based PDFs.
+
+OCR may be integrated only if the required engine and model are bundled into the APK, licensing is verified and low-end device performance is acceptable.
+
+Never upload user documents to the internet.
+
+MANDATORY CHECKPOINT 9:
+
+PDF READER STABLE.
+
+---
+
+STEP 10: COMPLETE INTEGRATION, QA AND FINAL DELIVERY
+
+Objective:
+
+Combine all implemented modules into one stable application.
+
+Tasks:
+
+- Integrate every completed feature.
+- Remove duplicate code.
+- Remove unused permissions.
+- Resolve dependency conflicts.
+- Resolve manifest conflicts.
+- Check Android lifecycle management.
+- Check background execution restrictions.
+- Check microphone service restrictions.
+- Check Bluetooth permissions.
+- Check memory usage.
+- Check CPU usage.
+- Check battery consumption.
+- Check crash handling.
+- Check application startup.
+- Check navigation.
+- Check UI consistency.
+- Check local data storage.
+- Check offline functionality.
+- Check privacy controls.
+
+Create a complete settings dashboard.
+
+Create a feature control center with individual feature enable/disable switches.
+
+Disabled features must not consume unnecessary resources.
+
+MANDATORY CHECKPOINT 10:
+
+FINAL APPLICATION STABLE.
+
+Do not declare the application production-ready solely because it compiles.
+
+Run all available automated tests and document the remaining device-specific tests.
+
+==================================================<br />5. SMART ACTIVATION AND BACKGROUND MANAGEMENT
+
+Provide multiple supported activation options:
+
+1. Main application microphone button.
+2. Home-screen widget.
+3. Notification action.
+4. Supported Bluetooth headset media button.
+5. Optional default digital assistant integration.
+
+Explore RoleManager and VoiceInteractionService for optional default assistant support.
+
+Background microphone operation must respect Android foreground service rules.
+
+Do not implement unrestricted continuous recording.
+
+Do not pretend that every Bluetooth earbud button can launch BUDS AI.
+
+Always-on wake-word detection is optional and must have a clear battery, privacy and permission explanation.
+
+The user must always be able to stop microphone activity.
+
+==================================================<br />6. PERMISSION MANAGEMENT SYSTEM
+
+Create a permission onboarding dashboard.
+
+Possible permissions:
+
+- RECORD_AUDIO.
+- BLUETOOTH_CONNECT.
+- BLUETOOTH_SCAN only where required.
+- POST_NOTIFICATIONS.
+- FOREGROUND_SERVICE.
+- Appropriate foreground service type permissions.
+- INTERNET for online features.
+
+Optional special user-granted access:
+
+- Notification Access.
+- Enable BUDS AI Keyboard.
+- Default Digital Assistant role.
+
+Rules:
+
+- Request permissions only when a feature needs them.
+- Explain the purpose before requesting them.
+- Handle permission denial.
+- Handle permanent denial.
+- Provide settings shortcuts.
+- Never pretend permission was granted.
+- Never request Accessibility.
+- Never request Root.
+- Never request unrestricted file access.
+
+Use Android-version-specific permission handling.
+
+==================================================<br />7. PREMIUM UI AND UX DESIGN
+
+Create a flagship-quality interface.
+
+Design inspiration:
+
+- Modern OriginOS.
+- Premium ColorOS.
+- Minimal AMOLED UI.
+- Liquid glass-inspired visual elements.
+- Dynamic sound wave animation.
+
+MAIN DASHBOARD:
+
+- BUDS AI logo.
+- Large microphone control.
+- Animated voice waveform.
+- Listening indicator.
+- Recognition result.
+- Assistant response.
+- Bluetooth device card.
+- Online/offline status.
+- Battery-conscious interface.
+- Recent commands.
+- Quick actions.
+
+FEATURE CONTROL CENTER:
+
+- Voice recognition.
+- Bluetooth.
+- Notifications.
+- Message reply.
+- Voice keyboard.
+- Music control.
+- Video control.
+- Google Search.
+- PDF Reader.
+- Offline mode.
+- Privacy mode.
+
+SETTINGS:
+
+- Language selection.
+- Voice selection.
+- Speech speed.
+- Assistant volume.
+- Confirmation settings.
+- Activation settings.
+- Connected devices.
+- Permission status.
+- Privacy controls.
+
+Design must be responsive on different screen sizes.
+
+Animations must not reduce performance on entry-level smartphones.
+
+==================================================<br />8. PERFORMANCE AND RELIABILITY RULES
+
+Target devices:
+
+- 2GB RAM.
+- 3GB RAM.
+- 4GB RAM.
+- Low-end processors.
+- Mid-range processors.
+- Modern Android phones.
+- Different Bluetooth audio devices.
+
+Implement:
+
+- Kotlin coroutines.
+- Background dispatchers for expensive work.
+- Lifecycle-aware components.
+- Proper resource cleanup.
+- Microphone release after use.
+- Audio focus recovery.
+- Bluetooth state recovery.
+- Safe application shutdown.
+- Memory-efficient PDF reading.
+- Lazy loading where needed.
+- No unnecessary animations.
+- No persistent unnecessary background loops.
+
+Never promise zero lag.
+
+Measure actual performance.
+
+Never block the UI thread.
+
+Avoid memory leaks and duplicate background services.
+
+==================================================<br />9. BUG PREVENTION AND TEST MANAGEMENT
+
+Create a formal QA workflow.
+
+Every feature must have:
+
+1. Expected behavior.
+2. Required permissions.
+3. Success condition.
+4. Failure condition.
+5. Recovery behavior.
+6. Unit tests where applicable.
+7. Integration tests where applicable.
+8. Device testing instructions.
+
+Test at least:
+
+- Clean installation.
+- Upgrade installation.
+- First launch.
+- Permission granted.
+- Permission denied.
+- Internet available.
+- Internet unavailable.
+- Bluetooth connected.
+- Bluetooth disconnected.
+- Microphone unavailable.
+- Low memory.
+- Background restrictions.
+- Screen locked.
+- Screen unlocked.
+- Application process restarted.
+- Phone restarted.
+
+Maintain:
+
+- BUILD_STATUS.md
+- TEST_REPORT.md
+- BUG_TRACKER.md
+- FEATURE_STATUS.md
+- CHANGELOG.md
+- README.md
+
+For each feature use one of these statuses:
+
+NOT_STARTED
+IN_PROGRESS
+IMPLEMENTED
+TESTING
+PASSED
+FAILED
+BLOCKED_BY_ANDROID
+
+Never mark a feature PASSED without evidence from a test.
+
+If a critical bug appears:
+
+1. Stop new development.
+2. Reproduce the bug.
+3. Identify its root cause.
+4. Fix it.
+5. Run regression tests.
+6. Confirm previous features still work.
+7. Save a new stable checkpoint.
+
+==================================================<br />10. GITHUB AND AUTOMATED BUILD WORKFLOW
+
+Create a complete GitHub-ready project.
+
+MANDATORY FILES:
+
+- settings.gradle.kts
+- build.gradle.kts
+- gradle.properties
+- gradlew
+- gradlew.bat
+- gradle/wrapper/gradle-wrapper.jar
+- gradle/wrapper/gradle-wrapper.properties
+- app/build.gradle.kts
+- app/src/main/AndroidManifest.xml
+- .gitignore
+- .github/workflows/android-build.yml
+- README.md
+
+IMPORTANT:
+
+The actual Gradle Wrapper must be generated and included in the repository.
+
+Do not create a fake gradlew shell script.
+
+Do not omit gradle-wrapper.jar.
+
+Do not assume GitHub Actions will generate missing Gradle files automatically.
+
+GITHUB ACTIONS REQUIREMENTS:
+
+Create one automated Android build workflow.
+
+It must support:
+
+- Push to main.
+- Pull requests.
+- Manual workflow_dispatch.
+- Gradle caching.
+- Java 17.
+- Android SDK setup.
+- Project compilation.
+- Unit tests.
+- Lint checks.
+- Debug APK generation.
+- APK artifact upload.
+
+Before choosing GitHub Actions versions, verify that the actions are maintained and compatible with the current GitHub Actions runtime.
+
+Avoid deprecated action versions.
+
+Use minimal workflow permissions.
+
+Required build sequence:
+
+1. Checkout repository.
+2. Set up Java 17.
+3. Set up Android SDK.
+4. Validate Gradle Wrapper.
+5. Run Gradle version check.
+6. Compile Kotlin.
+7. Run unit tests.
+8. Run Android lint.
+9. Build debug APK.
+10. Verify APK exists.
+11. Upload APK as a GitHub Actions artifact.
+
+Required Gradle tasks:
+
+./gradlew --no-daemon clean
+./gradlew --no-daemon testDebugUnitTest
+./gradlew --no-daemon lintDebug
+./gradlew --no-daemon assembleDebug
+
+Build the workflow for the actual repository structure.
+
+If any required task is unsupported, explain why and correct the build configuration instead of hiding the error.
+
+Expected output:
+
+app/build/outputs/apk/debug/app-debug.apk
+
+Upload the APK with a clear artifact name:
+
+BUDS-AI-Android-APK
+
+The resulting APK must be directly installable for testing.
+
+Do not commit signing keys or passwords to GitHub.
+
+Use GitHub Secrets for any future release-signing configuration.
+
+==================================================<br />11. GIT CHECKPOINT MANAGEMENT
+
+Maintain stable development checkpoints.
+
+Recommended checkpoint names:
+
+Checkpoint 01 - Project Foundation
+Checkpoint 02 - Voice Engine
+Checkpoint 03 - Command Engine
+Checkpoint 04 - Application Launcher
+Checkpoint 05 - Bluetooth Engine
+Checkpoint 06 - Media and Search
+Checkpoint 07 - Notification Engine
+Checkpoint 08 - Voice Keyboard
+Checkpoint 09 - PDF Reader
+Checkpoint 10 - Final Integration
+
+After each successful stage:
+
+- Preserve the last working source.
+- Record changed files.
+- Record build status.
+- Record test results.
+- Record known limitations.
+- Create a Git checkpoint or provide the exact Git commands if automatic commits are unavailable.
+
+Never claim a checkpoint was committed unless the commit actually exists.
+
+Never overwrite the only working project version.
+
+==================================================<br />12. FINAL DELIVERY REQUIREMENTS
+
+Deliver a complete project containing:
+
+1. Complete Android source code.
+2. One integrated Android application.
+3. Working app launcher.
+4. Working command engine.
+5. Working voice input.
+6. Bluetooth integration.
+7. Audio routing.
+8. Media integration.
+9. Notification reading.
+10. Supported message reply.
+11. Built-in voice keyboard.
+12. Built-in PDF reader.
+13. Text-to-Speech.
+14. Permission management.
+15. Premium UI.
+16. Error management.
+17. Unit tests.
+18. GitHub Actions workflow.
+19. Complete Gradle Wrapper.
+20. README.
+21. Test report.
+22. Bug report.
+23. Installable debug APK.
+
+The final APK must not require users to separately download any BUDS AI module, helper application, keyboard application, PDF reader or AI application.
+
+All included application libraries and resources must be packaged in the APK.
+
+Android system permissions and existing target applications may still be required.
+
+Do not require a paid API key.
+
+Do not require external runtime model downloads.
+
+If the operating system does not provide a required capability, report the limitation honestly.
+
+==================================================<br />13. FINAL EXECUTION INSTRUCTIONS
+
+IMPORTANT DEVELOPMENT RULES:
+
+RULE 1:
+Do not stop after writing a development plan. Actually create the project files.
+
+RULE 2:
+Do not generate incomplete placeholder implementations.
+
+RULE 3:
+Do not create fake functionality.
+
+RULE 4:
+Do not modify stable modules unnecessarily.
+
+RULE 5:
+Do not skip compilation after changes.
+
+RULE 6:
+Do not proceed when critical errors remain.
+
+RULE 7:
+Always inspect the complete error log.
+
+RULE 8:
+Resolve dependency and Gradle conflicts properly.
+
+RULE 9:
+Keep the project compatible with the declared minimum Android version.
+
+RULE 10:
+Prioritize stability over unnecessary advanced features.
+
+RULE 11:
+Do not make unsupported zero-lag or universal-compatibility claims.
+
+RULE 12:
+If the execution environment cannot run an Android emulator, state that real-device testing remains necessary.
+
+RULE 13:
+Do not report a feature as complete until the implementation and its relevant tests exist.
+
+RULE 14:
+If the output limit is reached, preserve the exact project state, list completed files and continue from the next unfinished task without regenerating working code.
+
+RULE 15:
+Keep the project buildable after every development stage.
+
+==================================================<br />FINAL PROJECT GOAL
+
+BUDS AI must become a complete, privacy-conscious, lightweight and reliable Universal Bluetooth Earbuds Voice Assistant.
+
+ONE APPLICATION.
+ONE APK.
+ALL BUILT-IN MODULES.
+NO ACCESSIBILITY.
+NO ROOT.
+NO PAID API.
+NO SEPARATE HELPER APPLICATION.
+NO MANUAL FEATURE DOWNLOADS.
+
+Follow the 10-step development workflow strictly.
+
+Start with STEP 1.
+
+First generate the complete project foundation, Gradle Wrapper and GitHub Actions build workflow.
+
+Then compile the application and verify that the first APK can be built successfully.
+
+Continue sequentially through all 10 stages, maintaining a stable and tested project throughout development.

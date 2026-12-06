@@ -1,0 +1,536 @@
+package com.example.budsai.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.budsai.core.audio.TtsState
+import com.example.budsai.core.permissions.PermissionSnapshot
+import com.example.budsai.core.security.PrivacyGuard
+import com.example.budsai.data.database.CustomAliasEntity
+import com.example.budsai.data.preferences.AppThemeMode
+import com.example.budsai.data.preferences.UserSettings
+import com.example.budsai.data.preferences.VoiceLanguageMode
+import com.example.budsai.ui.components.GlassSurfaceCard
+import com.example.budsai.ui.components.LimitationBanner
+import com.example.ui.theme.AmberNotice
+import com.example.ui.theme.EmeraldPulse
+
+enum class SettingsTab(val label: String) {
+    SETTINGS("Settings"),
+    PERMISSIONS("Permissions"),
+    PRIVACY("Privacy")
+}
+
+@Composable
+fun SettingsAndPermissionsScreen(
+    selectedTab: SettingsTab,
+    onSelectTab: (SettingsTab) -> Unit,
+    settings: UserSettings,
+    permissions: PermissionSnapshot,
+    ttsState: TtsState,
+    customAliases: List<CustomAliasEntity>,
+    lastCrashReport: String?,
+    onThemeChange: (AppThemeMode) -> Unit,
+    onLanguageChange: (VoiceLanguageMode) -> Unit,
+    onSpeechSpeedChange: (Float) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onRequireConfirmationChange: (Boolean) -> Unit,
+    onPreferBtMicChange: (Boolean) -> Unit,
+    onAutoReadNotifChange: (Boolean) -> Unit,
+    onLowPowerMotionChange: (Boolean) -> Unit,
+    onTestTts: () -> Unit,
+    onAddAlias: (String, String) -> Unit,
+    onDeleteAlias: (Long) -> Unit,
+    onRequestCorePermissions: () -> Unit,
+    onRequestMicPermission: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onOpenKeyboardSettings: () -> Unit,
+    onOpenAssistantSettings: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onTogglePrivacyMode: (Boolean) -> Unit,
+    onClearAllData: () -> Unit,
+    onDismissCrashReport: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var newAliasPhrase by rememberSaveable { mutableStateOf("") }
+    var newAliasTarget by rememberSaveable { mutableStateOf("") }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("settings_permissions_screen"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = when (selectedTab) {
+                        SettingsTab.SETTINGS -> "Settings"
+                        SettingsTab.PERMISSIONS -> "Permission Manager"
+                        SettingsTab.PRIVACY -> "Privacy & Security Center"
+                    },
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = cs.onBackground
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsTab.entries.forEach { tab ->
+                        FilterChip(
+                            selected = selectedTab == tab,
+                            onClick = { onSelectTab(tab) },
+                            label = { Text(tab.label) },
+                            modifier = Modifier.testTag("settings_tab_${tab.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+        }
+
+        when (selectedTab) {
+            SettingsTab.SETTINGS -> {
+                // Appearance Theme
+                item {
+                    GlassSurfaceCard {
+                        Text("Theme Mode", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppThemeMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = settings.themeMode == mode,
+                                    onClick = { onThemeChange(mode) },
+                                    label = {
+                                        Text(
+                                            when (mode) {
+                                                AppThemeMode.AMOLED_DARK -> "AMOLED Dark"
+                                                AppThemeMode.LIGHT -> "Light"
+                                                AppThemeMode.SYSTEM -> "System"
+                                            }
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("theme_mode_${mode.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Voice, TTS & Speech Controls
+                item {
+                    GlassSurfaceCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Voice & Text-to-Speech", style = MaterialTheme.typography.titleMedium)
+                            OutlinedButton(onClick = onTestTts, modifier = Modifier.testTag("test_tts_button")) {
+                                Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Test Voice")
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(ttsState.statusNote, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            VoiceLanguageMode.entries.forEach { lang ->
+                                FilterChip(
+                                    selected = settings.voiceLanguage == lang,
+                                    onClick = { onLanguageChange(lang) },
+                                    label = { Text(lang.displayName) }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Speech Speed", style = MaterialTheme.typography.labelLarge)
+                            Text("${"%.2f".format(settings.speechSpeed)}x", style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                        }
+                        Slider(
+                            value = settings.speechSpeed,
+                            onValueChange = onSpeechSpeedChange,
+                            valueRange = 0.6f..2.0f
+                        )
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Assistant Volume", style = MaterialTheme.typography.labelLarge)
+                            Text("${(settings.assistantVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                        }
+                        Slider(
+                            value = settings.assistantVolume,
+                            onValueChange = onVolumeChange,
+                            valueRange = 0.1f..1.0f
+                        )
+                    }
+                }
+
+                // Behavior & Battery Switches
+                item {
+                    GlassSurfaceCard {
+                        Text("Assistant Behavior & Performance", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        SettingSwitchRow(
+                            title = "Confirm Low-Confidence & Send Actions",
+                            subtitle = "Asks Haan/Nahi before sending replies or uncertain actions",
+                            checked = settings.requireConfirmationForActions,
+                            onCheckedChange = onRequireConfirmationChange
+                        )
+                        SettingSwitchRow(
+                            title = "Prefer Earbuds Microphone",
+                            subtitle = "Routes voice capture to Bluetooth SCO/BLE mic when exposed by Android",
+                            checked = settings.preferBluetoothMic,
+                            onCheckedChange = onPreferBtMicChange
+                        )
+                        SettingSwitchRow(
+                            title = "Auto-Read Incoming Notifications",
+                            subtitle = "Speaks allowed messages automatically when Notification Access is ON",
+                            checked = settings.autoReadIncomingNotifications,
+                            onCheckedChange = onAutoReadNotifChange
+                        )
+                        SettingSwitchRow(
+                            title = "Battery Saver Minimal Animations",
+                            subtitle = "Disables continuous waveform animations for 2GB/3GB RAM devices",
+                            checked = settings.lowPowerMinimalMotion,
+                            onCheckedChange = onLowPowerMotionChange
+                        )
+                    }
+                }
+
+                // Custom Hindi / Hinglish / English Command Aliases
+                item {
+                    GlassSurfaceCard {
+                        Text("Custom Voice Command Aliases", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Map your own phrase (e.g. \"Ghar chalo\") to any built-in command (e.g. \"Maps kholo\").",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = newAliasPhrase,
+                            onValueChange = { newAliasPhrase = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            placeholder = { Text("When I say... (e.g. Study mode)") }
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = newAliasTarget,
+                            onValueChange = { newAliasTarget = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            placeholder = { Text("Run command... (e.g. Meri PDF files ke naam batao)") }
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                if (newAliasPhrase.isNotBlank() && newAliasTarget.isNotBlank()) {
+                                    onAddAlias(newAliasPhrase, newAliasTarget)
+                                    newAliasPhrase = ""
+                                    newAliasTarget = ""
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save Custom Alias")
+                        }
+
+                        if (customAliases.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            customAliases.forEach { alias ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("\"${alias.spokenAlias}\"", style = MaterialTheme.typography.titleSmall)
+                                        Text("→ ${alias.targetCommand}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = { onDeleteAlias(alias.id) }) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete alias")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Activation Options Card
+                item {
+                    GlassSurfaceCard {
+                        Text("Activation Methods", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "• Main Dashboard Microphone Orb\n• Home-Screen Quick Mic Widget (add from Android widgets)\n• Foreground Listening Notification Stop control\n• Optional Default Digital Assistant Role",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onOpenAssistantSettings,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Configure Default Digital Assistant Role")
+                        }
+                    }
+                }
+            }
+
+            SettingsTab.PERMISSIONS -> {
+                item {
+                    GlassSurfaceCard(highlightAccent = !permissions.recordAudioGranted) {
+                        Text(
+                            text = "Core Permissions (${permissions.grantedCoreCount}/3 Granted)",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "BUDS AI requests only permissions strictly required for features you use. Zero Accessibility, zero Root, zero broad storage access.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = onRequestCorePermissions,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("request_all_core_perms_btn")
+                            ) {
+                                Text("Grant Core")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAppSettings,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("App Settings")
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    PermissionRowCard(
+                        title = "Microphone (RECORD_AUDIO)",
+                        purpose = "Needed for voice commands and the built-in BUDS AI Voice Keyboard.",
+                        granted = permissions.recordAudioGranted,
+                        actionLabel = "Grant Mic",
+                        onAction = onRequestMicPermission
+                    )
+                }
+
+                item {
+                    PermissionRowCard(
+                        title = "Nearby Bluetooth Devices (BLUETOOTH_CONNECT)",
+                        purpose = "Reads connected Bluetooth earbuds name and routes audio cleanly on Android 12+.",
+                        granted = permissions.bluetoothConnectGranted,
+                        actionLabel = "Grant Bluetooth",
+                        onAction = onRequestBluetoothPermission
+                    )
+                }
+
+                item {
+                    PermissionRowCard(
+                        title = "Notification Access (Optional Special Access)",
+                        purpose = "Allows reading WhatsApp/SMS notifications aloud and official RemoteInput replies.",
+                        granted = permissions.notificationAccessEnabled,
+                        actionLabel = "Open Settings",
+                        onAction = onOpenNotificationSettings
+                    )
+                }
+
+                item {
+                    PermissionRowCard(
+                        title = "BUDS AI Voice Keyboard (Optional IME)",
+                        purpose = "Enables Hindi, English, and Hinglish voice typing in any text box.",
+                        granted = permissions.voiceKeyboardEnabled,
+                        actionLabel = "Enable IME",
+                        onAction = onOpenKeyboardSettings
+                    )
+                }
+
+                item {
+                    PermissionRowCard(
+                        title = "Default Digital Assistant Role (Optional)",
+                        purpose = "Allows launching BUDS AI from Android's system assistant gesture or headset trigger.",
+                        granted = permissions.isDefaultAssistant,
+                        actionLabel = "Assistant Role",
+                        onAction = onOpenAssistantSettings
+                    )
+                }
+            }
+
+            SettingsTab.PRIVACY -> {
+                val posture = PrivacyGuard.securityPosture()
+                item {
+                    GlassSurfaceCard(highlightAccent = true) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = EmeraldPulse, modifier = Modifier.size(28.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text("Security & Privacy Architecture", style = MaterialTheme.typography.titleMedium)
+                                Text(posture.storageModel, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "✓ Accessibility Service: Strictly Absent\n" +
+                                "✓ Root Access: Not Used\n" +
+                                "✓ Cloud Account / Paid AI API: None Required\n" +
+                                "✓ Advertising / Tracking SDKs: Zero\n" +
+                                "✓ PDF Files: Read 100% locally via SAF (never uploaded)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurface
+                        )
+                    }
+                }
+
+                item {
+                    GlassSurfaceCard {
+                        SettingSwitchRow(
+                            title = "Privacy Mode",
+                            subtitle = "Stops saving command history & blocks reading/storing incoming notifications",
+                            checked = settings.features.privacyMode,
+                            onCheckedChange = onTogglePrivacyMode
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = onClearAllData,
+                            colors = ButtonDefaults.buttonColors(containerColor = cs.error),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("erase_all_local_data_btn")
+                        ) {
+                            Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Erase Local History, Logs & Aliases")
+                        }
+                    }
+                }
+
+                if (!lastCrashReport.isNullOrBlank()) {
+                    item {
+                        LimitationBanner(text = "Last captured local crash diagnostic:\n${lastCrashReport.take(450)}")
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedButton(onClick = onDismissCrashReport) {
+                            Text("Clear Crash Report")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun PermissionRowCard(
+    title: String,
+    purpose: String,
+    granted: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    GlassSurfaceCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = if (granted) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                    contentDescription = if (granted) "Granted" else "Not granted",
+                    tint = if (granted) EmeraldPulse else AmberNotice,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(title, style = MaterialTheme.typography.titleSmall)
+                    Text(purpose, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            if (!granted) {
+                OutlinedButton(onClick = onAction) {
+                    Text(actionLabel)
+                }
+            } else {
+                Text("Granted", style = MaterialTheme.typography.labelMedium, color = EmeraldPulse)
+            }
+        }
+    }
+}

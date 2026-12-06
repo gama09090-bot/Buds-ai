@@ -1,0 +1,298 @@
+package com.example.budsai.services
+
+import android.app.Notification
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import com.example.budsai.BudsAiApplication
+import com.example.budsai.core.bluetooth.AudioOutputRoute
+import com.example.budsai.core.language.LanguageManager
+import com.example.budsai.data.database.NotificationRecordEntity
+import com.example.budsai.data.preferences.VoiceLanguageMode
+import com.example.budsai.features.notifications.LiveNotificationItem
+import com.example.budsai.features.notifications.NotificationBridge
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Official opt-in Android [NotificationListenerService] that intercepts allowed incoming
+ * notifications, preserves official [android.app.RemoteInput] direct-reply handles in RAM,
+ * and uses [LanguageManager] to announce messages cleanly through connected earbuds.
+ */
+class BudsAiNotificationListenerService : NotificationListenerService() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val recentAnnouncementTimestamps = ConcurrentHashMap<String, Long>()
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        NotificationBridge.setListenerConnected(true)
+        runCatching {
+            activeNotifications?.forEach { processIncoming(it, persist = false) }
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        NotificationBridge.setListenerConnected(false)
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        super.onNotificationPosted(sbn)
+        if (sbn != null) {
+            processIncoming(sbn, persist = true)
+        }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        super.onNotificationRemoved(sbn)
+        if (sbn != null) {
+            NotificationBridge.remove(sbn.key)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        NotificationBridge.setListenerConnected(false)
+        recentAnnouncementTimestamps.clear()
+        serviceScope.cancel()
+    }
+
+    private fun processIncoming(sbn: StatusBarNotification, persist: Boolean) {
+        if (sbn.packageName == packageName) return
+        val notification = sbn.notification ?: return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val extras = notification.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val shortText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val conversationTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
+        val messageBody = bigText.ifBlank { shortText }
+        if (title.isBlank() && messageBody.isBlank()) return
+
+        val appName = resolveAppLabel(sbn.packageName)
+        val sender = if (conversationTitle.isNotBlank() && title.isNotBlank() && conversationTitle != title) {
+            "$title ($conversationTitle)"
+        } else {
+            title.ifBlank { appName }
+        }
+
+        val replyPair = extractReplyAction(notification)
+
+        serviceScope.launch {
+            val app = application as? BudsAiApplication ?: return@launch
+            val settings = app.repository.currentSettings()
+            if (!settings.features.notificationReader) return@launch
+            if (settings.features.privacyMode) return@launch
+
+            val allowed = settings.allowedNotificationPackages
+            if (allowed.isNotEmpty() && sbn.packageName !in allowed && replyPair == null) {
+                return@launch
+            }
+
+            val liveItem = LiveNotificationItem(
+                key = sbn.key,
+                packageName = sbn.packageName,
+                appName = appName,
+                sender = sender,
+                messageText = messageBody.ifBlank { NO_READABLE_TEXT },
+                timestamp = sbn.postTime,
+                isGroup = conversationTitle.isNotBlank(),
+                replyAction = replyPair?.first,
+                remoteInput = replyPair?.second
+            )
+            NotificationBridge.upsert(liveItem)
+
+            if (persist) {
+                app.repository.recordNotification(
+                    NotificationRecordEntity(
+                        notificationKey = sbn.key,
+                        packageName = sbn.packageName,
+                        appName = appName,
+                        sender = sender,
+                        messageText = liveItem.messageText,
+                        canDirectReply = liveItem.canDirectReply,
+                        isGroupConversation = liveItem.isGroup,
+                        receivedAt = sbn.postTime
+                    )
+                )
+
+                announceThroughEarbudsIfEligible(
+                    app = app,
+                    item = liveItem,
+                    isOngoing = isOngoing,
+                    preferredLanguage = settings.voiceLanguage,
+                    autoReadEnabled = settings.autoReadIncomingNotifications,
+                    notificationReaderEnabled = settings.features.notificationReader,
+                    privacyModeEnabled = settings.features.privacyMode,
+                    speechSpeed = settings.speechSpeed,
+                    volume = settings.assistantVolume,
+                    preferredVoiceName = settings.ttsVoiceName
+                )
+            }
+        }
+    }
+
+    private fun announceThroughEarbudsIfEligible(
+        app: BudsAiApplication,
+        item: LiveNotificationItem,
+        isOngoing: Boolean,
+        preferredLanguage: VoiceLanguageMode,
+        autoReadEnabled: Boolean,
+        notificationReaderEnabled: Boolean,
+        privacyModeEnabled: Boolean,
+        speechSpeed: Float,
+        volume: Float,
+        preferredVoiceName: String
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val dedupeKey = "${item.packageName}|${item.sender}|${item.messageText}"
+        val lastSpokenMs = recentAnnouncementTimestamps[dedupeKey]
+        val isDuplicate = lastSpokenMs != null && (nowMs - lastSpokenMs) < DUPLICATE_WINDOW_MS
+
+        // Refresh live Bluetooth/headset output routing so private messages are only auto-announced in earbuds/headset
+        val audioState = app.bluetoothAudioManager.refreshState()
+        val earbudsConnected = audioState.activeOutputRoute == AudioOutputRoute.BLUETOOTH_EARBUDS ||
+            audioState.activeOutputRoute == AudioOutputRoute.WIRED_HEADSET ||
+            app.bluetoothManager.state.value.connectedEarbuds.isNotEmpty()
+
+        val eligible = shouldAnnounceToEarbuds(
+            notificationReaderEnabled = notificationReaderEnabled,
+            privacyModeEnabled = privacyModeEnabled,
+            autoReadEnabled = autoReadEnabled,
+            earbudsConnected = earbudsConnected,
+            isOngoingNotification = isOngoing,
+            isDuplicateBurst = isDuplicate,
+            messageText = item.messageText
+        )
+        if (!eligible) return
+
+        recentAnnouncementTimestamps[dedupeKey] = nowMs
+        pruneOldDedupeEntries(nowMs)
+
+        // Detect script/pattern of the message body so English, Hindi & Hinglish messages sound natural
+        val detectedPattern = LanguageManager.detectLanguagePattern(item.messageText)
+        val announcementLanguage = resolveAnnouncementLanguage(preferredLanguage, detectedPattern)
+        val spokenText = formatAnnouncement(
+            appName = item.appName,
+            sender = item.sender,
+            messageText = item.messageText,
+            languageMode = announcementLanguage
+        )
+
+        app.languageManager.configureTts(
+            rate = speechSpeed,
+            volume = volume,
+            preferredVoiceName = preferredVoiceName
+        )
+        app.languageManager.speak(
+            text = spokenText,
+            languageMode = announcementLanguage,
+            flushQueue = false
+        )
+    }
+
+    private fun pruneOldDedupeEntries(nowMs: Long) {
+        if (recentAnnouncementTimestamps.size <= 32) return
+        val cutoff = nowMs - (DUPLICATE_WINDOW_MS * 3)
+        recentAnnouncementTimestamps.entries.removeIf { it.value < cutoff }
+    }
+
+    private fun extractReplyAction(notification: Notification): Pair<Notification.Action, android.app.RemoteInput>? {
+        val actions = notification.actions ?: return null
+        for (action in actions) {
+            val remoteInputs = action.remoteInputs ?: continue
+            val input = remoteInputs.firstOrNull { it.allowFreeFormInput } ?: remoteInputs.firstOrNull()
+            if (input != null && action.actionIntent != null) {
+                return action to input
+            }
+        }
+        return null
+    }
+
+    private fun resolveAppLabel(pkg: String): String {
+        return runCatching {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(info).toString()
+        }.getOrDefault(pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() })
+    }
+
+    companion object {
+        const val NO_READABLE_TEXT = "(No readable message text)"
+        private const val DUPLICATE_WINDOW_MS = 4_000L
+        private const val MAX_ANNOUNCED_BODY_CHARS = 220
+
+        /**
+         * Determines whether an incoming notification should be automatically announced through
+         * connected earbuds via [LanguageManager].
+         */
+        fun shouldAnnounceToEarbuds(
+            notificationReaderEnabled: Boolean,
+            privacyModeEnabled: Boolean,
+            autoReadEnabled: Boolean,
+            earbudsConnected: Boolean,
+            isOngoingNotification: Boolean,
+            isDuplicateBurst: Boolean,
+            messageText: String
+        ): Boolean {
+            if (!notificationReaderEnabled || privacyModeEnabled || !autoReadEnabled) return false
+            if (!earbudsConnected) return false
+            if (isOngoingNotification || isDuplicateBurst) return false
+            val clean = messageText.trim()
+            return clean.isNotEmpty() && clean != NO_READABLE_TEXT
+        }
+
+        /**
+         * Prefers Devanagari Hindi when the incoming text uses Devanagari script, otherwise honors
+         * Hinglish detection or the user's selected assistant language mode.
+         */
+        fun resolveAnnouncementLanguage(
+            userPreference: VoiceLanguageMode,
+            detectedMessageLanguage: VoiceLanguageMode
+        ): VoiceLanguageMode = when {
+            detectedMessageLanguage == VoiceLanguageMode.HINDI -> VoiceLanguageMode.HINDI
+            detectedMessageLanguage == VoiceLanguageMode.HINGLISH -> VoiceLanguageMode.HINGLISH
+            else -> userPreference
+        }
+
+        /**
+         * Formats a crisp, natural earbuds spoken announcement in English, Hindi, or Hinglish,
+         * stripping raw URLs and bounding body length.
+         */
+        fun formatAnnouncement(
+            appName: String,
+            sender: String,
+            messageText: String,
+            languageMode: VoiceLanguageMode
+        ): String {
+            val cleanedBody = messageText
+                .replace(Regex("https?://\\S+", RegexOption.IGNORE_CASE), "a link")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .let { body ->
+                    if (body.length > MAX_ANNOUNCED_BODY_CHARS) {
+                        body.take(MAX_ANNOUNCED_BODY_CHARS).trimEnd() + "..."
+                    } else {
+                        body
+                    }
+                }
+
+            val cleanApp = appName.trim().ifBlank { "App" }
+            val cleanSender = sender.trim().ifBlank { cleanApp }
+
+            return when (languageMode) {
+                VoiceLanguageMode.HINDI ->
+                    "$cleanApp पर $cleanSender का मैसेज है: $cleanedBody"
+                VoiceLanguageMode.HINGLISH ->
+                    "$cleanApp par $cleanSender ka message hai: $cleanedBody"
+                VoiceLanguageMode.ENGLISH ->
+                    "$cleanApp message from $cleanSender: $cleanedBody"
+            }
+        }
+    }
+}

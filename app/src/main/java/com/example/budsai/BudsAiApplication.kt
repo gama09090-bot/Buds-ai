@@ -1,0 +1,84 @@
+package com.example.budsai
+
+import android.app.Application
+import com.example.budsai.core.audio.SmartAudioAndTtsEngine
+import com.example.budsai.core.bluetooth.BluetoothAudioManager
+import com.example.budsai.core.bluetooth.BluetoothManager
+import com.example.budsai.core.command.DialogStateMachine
+import com.example.budsai.core.command.NaturalLanguageCommandEngine
+import com.example.budsai.core.language.LanguageManager
+import com.example.budsai.core.permissions.PermissionManager
+import com.example.budsai.core.security.CrashGuard
+import com.example.budsai.core.system.DevicePowerMonitor
+import com.example.budsai.core.system.ShizukuSystemBridge
+import com.example.budsai.data.database.BudsAiDatabase
+import com.example.budsai.data.preferences.BudsAiPreferences
+import com.example.budsai.data.repositories.BudsAiRepository
+import com.example.budsai.features.applications.AppLauncherEngine
+import com.example.budsai.features.media.MediaAndSearchEngine
+import com.example.budsai.features.pdf.PdfSmartReaderEngine
+
+class BudsAiApplication : Application() {
+
+    lateinit var database: BudsAiDatabase
+        private set
+    lateinit var preferences: BudsAiPreferences
+        private set
+    lateinit var repository: BudsAiRepository
+        private set
+    lateinit var permissionManager: PermissionManager
+        private set
+    lateinit var bluetoothManager: BluetoothManager
+        private set
+    lateinit var bluetoothAudioManager: BluetoothAudioManager
+        private set
+    lateinit var audioTtsEngine: SmartAudioAndTtsEngine
+        private set
+    lateinit var languageManager: LanguageManager
+        private set
+    lateinit var commandEngine: NaturalLanguageCommandEngine
+        private set
+    lateinit var dialogStateMachine: DialogStateMachine
+        private set
+    lateinit var appLauncherEngine: AppLauncherEngine
+        private set
+    lateinit var mediaAndSearchEngine: MediaAndSearchEngine
+        private set
+    lateinit var pdfSmartReaderEngine: PdfSmartReaderEngine
+        private set
+    lateinit var devicePowerMonitor: DevicePowerMonitor
+        private set
+    lateinit var shizukuBridge: ShizukuSystemBridge
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        CrashGuard.install(this)
+
+        database = BudsAiDatabase.getInstance(this)
+        preferences = BudsAiPreferences(this)
+        repository = BudsAiRepository(database, preferences)
+        permissionManager = PermissionManager(this)
+        bluetoothManager = BluetoothManager(this)
+        bluetoothAudioManager = BluetoothAudioManager(this)
+        audioTtsEngine = SmartAudioAndTtsEngine(this, bluetoothAudioManager)
+        languageManager = LanguageManager(this)
+        commandEngine = NaturalLanguageCommandEngine()
+        dialogStateMachine = DialogStateMachine()
+        appLauncherEngine = AppLauncherEngine(this)
+        mediaAndSearchEngine = MediaAndSearchEngine(this)
+        pdfSmartReaderEngine = PdfSmartReaderEngine(this)
+        devicePowerMonitor = DevicePowerMonitor(this)
+        shizukuBridge = ShizukuSystemBridge(this)
+    }
+
+    override fun onTerminate() {
+        super.onTerminate()
+        bluetoothManager.stop()
+        bluetoothAudioManager.stopMonitoring()
+        devicePowerMonitor.stopMonitoring()
+        shizukuBridge.stopMonitoring()
+        audioTtsEngine.shutdown()
+        languageManager.shutdown()
+    }
+}
