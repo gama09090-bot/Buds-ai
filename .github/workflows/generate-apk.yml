@@ -1,0 +1,94 @@
+name: Generate BUDS AI APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run JVM unit tests before building APK"
+        type: boolean
+        default: true
+  push:
+    branches: [ main ]
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  generate-apk:
+    name: Build & Package BUDS AI APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle & Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare debug signing keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "Decoded debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkey -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated fresh debug.keystore"
+            fi
+          fi
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests (optional)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Build Debug APK
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Prepare named APK and checksum
+        run: |
+          APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "ERROR: APK not found at $APK_SOURCE"
+            exit 1
+          fi
+          mkdir -p release-apk
+          cp "$APK_SOURCE" release-apk/BUDS-AI-debug.apk
+          ls -lh release-apk/BUDS-AI-debug.apk
+          sha256sum release-apk/BUDS-AI-debug.apk > release-apk/BUDS-AI-debug.apk.sha256
+          cat release-apk/BUDS-AI-debug.apk.sha256
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BUDS-AI-debug-apk
+          path: |
+            release-apk/BUDS-AI-debug.apk
+            release-apk/BUDS-AI-debug.apk.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-apk/BUDS-AI-debug.apk
+            release-apk/BUDS-AI-debug.apk.sha256
+          generate_release_notes: true
