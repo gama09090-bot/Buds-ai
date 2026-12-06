@@ -85,17 +85,4 @@ jobs:
           path: |
             release-apk/BUDS-AI-debug.apk
             release-apk/BUDS-AI-debug.apk.sha256
-          retention-days: 30
-          if-no-files-found: error
-
-      - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG_NAME="${GITHUB_REF_NAME}"
-          gh release create "$TAG_NAME" \
-            release-apk/BUDS-AI-debug.apk \
-            release-apk/BUDS-AI-debug.apk.sha256 \
-            --title "BUDS AI $TAG_NAME" \
-            --generate-notes
+          retention-days: 3o    
