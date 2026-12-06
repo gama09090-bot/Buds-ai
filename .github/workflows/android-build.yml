@@ -85,4 +85,4 @@ jobs:
           path: |
             release-apk/BUDS-AI-debug.apk
             release-apk/BUDS-AI-debug.apk.sha256
-          retention-days: 3o    
+          retention-days: 30

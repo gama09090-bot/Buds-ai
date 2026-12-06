@@ -137,8 +137,11 @@ class HeadlessAgentRuntime(
 
     val deviceVocabularyIndex = DeviceVocabularyIndex()
 
-    private val _verificationState = MutableStateFlow(VerificationSessionState())
-    val verificationState: StateFlow<VerificationSessionState> = _verificationState.asStateFlow()
+    val verificationPipeline = CommandVerificationPipeline(
+        vocabularyIndex = deviceVocabularyIndex,
+        commandEngine = commandEngine
+    )
+    val verificationState: StateFlow<VerificationSessionState> = verificationPipeline.sessionState
 
     @Volatile
     private var latestSettings: UserSettings = UserSettings()
@@ -342,21 +345,21 @@ class HeadlessAgentRuntime(
             instantStopAll("Stopped via Notification")
         }
         BudsAiVoiceService.onConfirmationApproveRequested = {
-            if (_verificationState.value.isAwaitingApproval) {
+            if (verificationState.value.isAwaitingApproval) {
                 approveVerificationGate()
             } else {
                 approvePendingConfirmation()
             }
         }
         BudsAiVoiceService.onConfirmationNextRequested = {
-            if (_verificationState.value.isAwaitingApproval) {
+            if (verificationState.value.isAwaitingApproval) {
                 retryVerificationGate()
             } else {
                 nextPendingConfirmation()
             }
         }
         BudsAiVoiceService.onConfirmationCancelRequested = {
-            if (_verificationState.value.isAwaitingApproval) {
+            if (verificationState.value.isAwaitingApproval) {
                 cancelVerificationGate()
             } else {
                 cancelPendingConfirmation()
@@ -531,7 +534,7 @@ class HeadlessAgentRuntime(
         verificationTimeoutJob = null
         teachShortcutCallback = null
         pendingShortcutConfirmMatch = null
-        _verificationState.value = VerificationSessionState()
+        verificationPipeline.clearSession()
 
         coPilotCoordinator.stopAll()
         voiceRecognitionEngine.stopListening()
@@ -566,10 +569,8 @@ class HeadlessAgentRuntime(
         }
 
         // 1a. Stage 3 Verification Gate instant <250ms voice approval / reject-retry / cancel
-        val verifyState = _verificationState.value
-        if (verifyState.isAwaitingApproval) {
-            val hasAmbiguous = verifyState.completedIntent?.ambiguousAlternative != null
-            return when (IntentConfirmationGate.classifyDecision(partials, hasAmbiguousOptions = hasAmbiguous)) {
+        if (verificationState.value.isAwaitingApproval) {
+            return when (verificationPipeline.classifyActiveDecision(partials)) {
                 VerificationGateDecision.APPROVE -> {
                     approveVerificationGate(selectedOption = 0)
                     true
@@ -673,10 +674,8 @@ class HeadlessAgentRuntime(
         }
 
         // 1a. Stage 3 Verification Gate voice approval / reject-retry / cancel
-        val verifyState = _verificationState.value
-        if (verifyState.isAwaitingApproval) {
-            val hasAmbiguous = verifyState.completedIntent?.ambiguousAlternative != null
-            when (IntentConfirmationGate.classifyDecision(candidates, hasAmbiguousOptions = hasAmbiguous)) {
+        if (verificationState.value.isAwaitingApproval) {
+            when (verificationPipeline.classifyActiveDecision(candidates)) {
                 VerificationGateDecision.APPROVE -> {
                     approveVerificationGate(selectedOption = 0)
                     return
@@ -755,18 +754,15 @@ class HeadlessAgentRuntime(
                 // Sync lightweight in-memory files snapshot into DeviceVocabularyIndex (<1ms)
                 syncDeviceVocabularyFiles()
 
-                val vocabSnapshot = deviceVocabularyIndex.getSnapshot()
                 val screenContext = buildActiveScreenContext(settings)
                 val readiness = buildDeviceReadinessSnapshot()
 
                 // Run offline 3-Stage Command Intelligence & Verification Pipeline on Dispatchers.Default
-                val evaluation = CommandVerificationPipeline.evaluate(
+                val evaluation = verificationPipeline.evaluateCandidates(
                     candidates = candidates,
-                    vocab = vocabSnapshot,
                     screenContext = screenContext,
                     readiness = readiness,
                     settings = settings,
-                    commandEngine = commandEngine,
                     screenTextForOptionalAi = workingContextMemory.snapshot.value.lastScreenText
                 )
 
@@ -827,7 +823,7 @@ class HeadlessAgentRuntime(
                 }
             } finally {
                 if (_state.value.pendingConfirmation == null &&
-                    !_verificationState.value.isAwaitingApproval &&
+                    !verificationState.value.isAwaitingApproval &&
                     _state.value.followUpRemainingSeconds == 0 &&
                     !coPilotCoordinator.isHandlingSession()
                 ) {
@@ -947,14 +943,7 @@ class HeadlessAgentRuntime(
         pendingVerificationIsHandsFree = isHandsFreeMode
         pendingVerificationStartMs = startMs
 
-        _verificationState.value = VerificationSessionState(
-            isAwaitingApproval = true,
-            completedIntent = evaluation.completedIntent,
-            scopeResult = evaluation.scopeResult,
-            spokenPrompt = evaluation.spokenPrompt,
-            remainingSeconds = VerificationSessionState.DEFAULT_TIMEOUT_SECONDS,
-            isAwaitingRetryVoice = false
-        )
+        verificationPipeline.beginSession(evaluation)
         _state.value = _state.value.copy(lastReply = evaluation.spokenPrompt)
 
         val screenOff = isScreenOff()
@@ -986,7 +975,7 @@ class HeadlessAgentRuntime(
 
         // Half-duplex TTS over Earbuds/Speaker -> then open 8s confirmation mic window
         audioTtsEngine.speak(evaluation.spokenPrompt, settings.voiceLanguage) {
-            if (_verificationState.value.isAwaitingApproval) {
+            if (verificationState.value.isAwaitingApproval) {
                 scope.launch {
                     _state.value = _state.value.copy(
                         isMicHardwareOpen = true,
@@ -1003,10 +992,10 @@ class HeadlessAgentRuntime(
         verificationTimeoutJob?.cancel()
         verificationTimeoutJob = scope.launch {
             for (rem in VerificationSessionState.DEFAULT_TIMEOUT_SECONDS downTo 1) {
-                _verificationState.value = _verificationState.value.copy(remainingSeconds = rem)
+                verificationPipeline.updateRemainingSeconds(rem)
                 delay(1_000L)
             }
-            if (_verificationState.value.isAwaitingApproval) {
+            if (verificationState.value.isAwaitingApproval) {
                 cancelVerificationGate(silent = true)
             }
         }
@@ -1045,7 +1034,7 @@ class HeadlessAgentRuntime(
     }
 
     fun approveVerificationGate(selectedOption: Int = 0) {
-        val current = _verificationState.value
+        val current = verificationState.value
         val completed = current.completedIntent ?: return
         val scopeRes = current.scopeResult ?: return
         clearVerificationGateSilent()
@@ -1076,7 +1065,7 @@ class HeadlessAgentRuntime(
                 )
             } finally {
                 if (_state.value.pendingConfirmation == null &&
-                    !_verificationState.value.isAwaitingApproval &&
+                    !verificationState.value.isAwaitingApproval &&
                     _state.value.followUpRemainingSeconds == 0 &&
                     !coPilotCoordinator.isHandlingSession()
                 ) {
@@ -1094,11 +1083,11 @@ class HeadlessAgentRuntime(
 
         val retryPrompt = IntentConfirmationGate.buildRetryPrompt(settings.voiceLanguage)
         _state.value = _state.value.copy(lastReply = retryPrompt)
-        _verificationState.value = VerificationSessionState(isAwaitingRetryVoice = true)
+        verificationPipeline.markAwaitingRetryVoice()
 
         audioTtsEngine.speak(retryPrompt, settings.voiceLanguage) {
             scope.launch {
-                _verificationState.value = VerificationSessionState()
+                verificationPipeline.clearSession()
                 startFollowUpWindow(5)
             }
         }
@@ -1116,7 +1105,7 @@ class HeadlessAgentRuntime(
     private fun clearVerificationGateSilent() {
         verificationTimeoutJob?.cancel()
         verificationTimeoutJob = null
-        _verificationState.value = VerificationSessionState()
+        verificationPipeline.clearSession()
     }
 
     private fun launchSetupAction(actionType: SetupActionType) {

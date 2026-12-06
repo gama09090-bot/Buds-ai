@@ -366,4 +366,30 @@ class CommandVerificationPipelineTest {
         )
         assertTrue(mediaWithSkip.shouldBypassGate)
     }
+
+    @Test
+    fun pipelineInstance_managesHeadlessVerificationSessionLifecycle() {
+        val pipeline = CommandVerificationPipeline()
+        pipeline.vocabularyIndex.updateIndexedFiles(richVocab.indexedFiles)
+        pipeline.vocabularyIndex.updateCustomShortcuts(richVocab.customShortcuts)
+
+        val eval = CommandVerificationPipeline.evaluateSync(
+            candidates = listOf("joology pdf adob"),
+            vocab = pipeline.vocabularyIndex.getSnapshot(),
+            screenContext = ActiveScreenContext(),
+            readiness = readyDevice,
+            settings = UserSettings()
+        )
+        pipeline.beginSession(eval)
+        assertTrue(pipeline.sessionState.value.isAwaitingApproval)
+        assertEquals(VerificationGateDecision.APPROVE, pipeline.classifyActiveDecision(listOf("haan chalao")))
+        assertEquals(VerificationGateDecision.REJECT_RETRY, pipeline.classifyActiveDecision(listOf("nahi galat")))
+
+        pipeline.updateRemainingSeconds(5)
+        assertEquals(5, pipeline.sessionState.value.remainingSeconds)
+
+        pipeline.clearSession()
+        assertFalse(pipeline.sessionState.value.isAwaitingApproval)
+        assertEquals(VerificationGateDecision.UNRECOGNIZED, pipeline.classifyActiveDecision(listOf("ok")))
+    }
 }
