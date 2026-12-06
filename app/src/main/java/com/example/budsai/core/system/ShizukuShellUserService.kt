@@ -77,12 +77,36 @@ object ShizukuCommandWhitelist {
             }
 
             "cmd" -> {
-                // cmd notification allow_listener <callerPkg>/<component>
-                args.size == 4 &&
+                // 1. cmd notification allow_listener <callerPkg>/<component>
+                val isNotifAllow = args.size == 4 &&
                     args[1] == "notification" &&
                     args[2] == "allow_listener" &&
                     args[3].startsWith("$pkg/") &&
                     COMPONENT_REGEX.matches(args[3])
+                // 2. cmd uimode night <yes|no>
+                val isUiMode = args.size == 4 &&
+                    args[1] == "uimode" &&
+                    args[2] == "night" &&
+                    args[3] in setOf("yes", "no")
+                isNotifAllow || isUiMode
+            }
+
+            "svc" -> {
+                // svc <wifi|data|bluetooth> <enable|disable>
+                args.size == 3 &&
+                    args[1] in setOf("wifi", "data", "bluetooth") &&
+                    args[2] in setOf("enable", "disable")
+            }
+
+            "settings" -> {
+                // settings put system <screen_brightness|screen_brightness_mode|accelerometer_rotation> <bounded int>
+                if (args.size != 5 || args[1] != "put" || args[2] != "system") return false
+                when (args[3]) {
+                    "screen_brightness" -> args[4].toIntOrNull()?.let { it in 0..255 } == true
+                    "screen_brightness_mode" -> args[4] in setOf("0", "1")
+                    "accelerometer_rotation" -> args[4] in setOf("0", "1")
+                    else -> false
+                }
             }
 
             "am" -> validateAmCommand(args, pkg)

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -37,12 +38,24 @@ data class SpeechRecognitionState(
     val recognitionMode: SpeechRecognitionMode = SpeechRecognitionMode.UNAVAILABLE,
     val isOnDeviceSupported: Boolean = false,
     val isNetworkAvailable: Boolean = false,
+    val isPreWarmed: Boolean = false,
+    val lastRecognitionLatencyMs: Long = 0L,
     val statusMessage: String = "Tap mic to speak in Hindi, English, or Hinglish",
     val lastError: String? = null
 )
 
+/**
+ * Ultra-low-latency SpeechRecognizer wrapper:
+ * - Pre-warms and keeps a reusable [SpeechRecognizer] (preferring on-device API 31+) ready in memory
+ *   to avoid cold-start binder overhead.
+ * - Evaluates `onPartialResults()` in real time via [onPartialCandidates] so confirmation replies
+ *   ("haan", "yes", "no", "next") and unambiguous instant commands execute in <200ms without
+ *   waiting for Android's end-of-speech silence timeout.
+ * - Uses snappy silence endpointing (650ms complete / 450ms possibly-complete / 250ms minimum).
+ */
 class VoiceRecognitionEngine(
     private val context: Context,
+    private val onPartialCandidates: ((candidates: List<String>, language: VoiceLanguageMode) -> Boolean)? = null,
     private val onFinalResult: (
         candidates: List<String>,
         confidenceScores: FloatArray?,
@@ -52,13 +65,41 @@ class VoiceRecognitionEngine(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
+    private var recognizerIsOnDevice: Boolean = false
     private var timeoutRunnable: Runnable? = null
+    private var sessionStartedAtMs: Long = 0L
+    private var speechEndedAtMs: Long = 0L
+    private var partialShortCircuited: Boolean = false
 
     private val _state = MutableStateFlow(SpeechRecognitionState())
     val state: StateFlow<SpeechRecognitionState> = _state.asStateFlow()
 
     init {
         refreshCapabilities(offlineOnly = false)
+        preWarm(offlineOnly = false)
+    }
+
+    /**
+     * Pre-warms the Android SpeechRecognizer instance on the Main thread so first voice capture
+     * starts immediately with zero binder cold-start delay.
+     */
+    fun preWarm(offlineOnly: Boolean = false) {
+        mainHandler.post {
+            val mode = refreshCapabilities(offlineOnly)
+            if (mode == SpeechRecognitionMode.UNAVAILABLE) return@post
+            val wantOnDevice = (mode == SpeechRecognitionMode.ON_DEVICE)
+            if (speechRecognizer != null && recognizerIsOnDevice == wantOnDevice) {
+                _state.value = _state.value.copy(isPreWarmed = true)
+                return@post
+            }
+            releaseRecognizerInternal()
+            val created = createRecognizerForMode(wantOnDevice)
+            if (created != null) {
+                speechRecognizer = created
+                recognizerIsOnDevice = wantOnDevice
+                _state.value = _state.value.copy(isPreWarmed = true)
+            }
+        }
     }
 
     fun refreshCapabilities(offlineOnly: Boolean): SpeechRecognitionMode {
@@ -75,16 +116,16 @@ class VoiceRecognitionEngine(
         val mode = when {
             offlineOnly && isOnDevice -> SpeechRecognitionMode.ON_DEVICE
             offlineOnly && !isOnDevice -> SpeechRecognitionMode.UNAVAILABLE
-            isOnDevice && !hasNetwork -> SpeechRecognitionMode.ON_DEVICE
-            isStandardAvailable && hasNetwork -> SpeechRecognitionMode.ONLINE_FALLBACK
+            // Prefer low-latency on-device recognizer whenever available on API 31+
             isOnDevice -> SpeechRecognitionMode.ON_DEVICE
+            isStandardAvailable && hasNetwork -> SpeechRecognitionMode.ONLINE_FALLBACK
             isStandardAvailable -> SpeechRecognitionMode.ONLINE_FALLBACK
             else -> SpeechRecognitionMode.UNAVAILABLE
         }
 
         val status = when (mode) {
             SpeechRecognitionMode.ON_DEVICE ->
-                "On-device speech engine available"
+                "On-device low-latency speech engine ready"
             SpeechRecognitionMode.ONLINE_FALLBACK ->
                 if (hasNetwork) "Ready (Android Speech Recognition online)"
                 else "No offline speech pack detected — connect internet or type command below"
@@ -144,23 +185,30 @@ class VoiceRecognitionEngine(
                 return@post
             }
 
-            releaseRecognizerInternal()
-
-            val recognizer = try {
-                if (mode == SpeechRecognitionMode.ON_DEVICE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
-                } else {
-                    SpeechRecognizer.createSpeechRecognizer(appContext)
+            val wantOnDevice = (mode == SpeechRecognitionMode.ON_DEVICE)
+            val recognizer = if (speechRecognizer != null && recognizerIsOnDevice == wantOnDevice) {
+                runCatching { speechRecognizer?.cancel() }
+                speechRecognizer
+            } else {
+                releaseRecognizerInternal()
+                createRecognizerForMode(wantOnDevice)?.also {
+                    speechRecognizer = it
+                    recognizerIsOnDevice = wantOnDevice
                 }
-            } catch (e: Exception) {
+            }
+
+            if (recognizer == null) {
                 _state.value = _state.value.copy(
                     isListening = false,
-                    lastError = "Could not initialize speech engine: ${e.localizedMessage ?: "Unknown error"}"
+                    lastError = "Could not initialize speech engine."
                 )
                 return@post
             }
 
-            speechRecognizer = recognizer
+            partialShortCircuited = false
+            sessionStartedAtMs = SystemClock.elapsedRealtime()
+            speechEndedAtMs = 0L
+
             recognizer.setRecognitionListener(createListener(language))
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -169,9 +217,12 @@ class VoiceRecognitionEngine(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.localeTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, COMPLETE_SILENCE_MS)
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    POSSIBLY_COMPLETE_SILENCE_MS
+                )
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, MIN_SPEECH_LENGTH_MS)
                 if (offlineOnly || mode == SpeechRecognitionMode.ON_DEVICE) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 }
@@ -180,6 +231,7 @@ class VoiceRecognitionEngine(
             _state.value = _state.value.copy(
                 isListening = true,
                 isReadyForSpeech = false,
+                isPreWarmed = true,
                 partialTranscript = "",
                 activeLanguage = language,
                 lastError = null,
@@ -206,8 +258,8 @@ class VoiceRecognitionEngine(
     fun stopListening() {
         mainHandler.post {
             cancelTimeout()
-            runCatching { speechRecognizer?.stopListening() }
-            releaseRecognizerInternal()
+            partialShortCircuited = false
+            runCatching { speechRecognizer?.cancel() }
             _state.value = _state.value.copy(
                 isListening = false,
                 isReadyForSpeech = false,
@@ -221,14 +273,23 @@ class VoiceRecognitionEngine(
         mainHandler.post {
             cancelTimeout()
             releaseRecognizerInternal()
+            _state.value = _state.value.copy(isPreWarmed = false)
         }
     }
+
+    private fun createRecognizerForMode(wantOnDevice: Boolean): SpeechRecognizer? = runCatching {
+        if (wantOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+        } else {
+            SpeechRecognizer.createSpeechRecognizer(appContext)
+        }
+    }.getOrNull()
 
     private fun scheduleSafetyTimeout() {
         cancelTimeout()
         val runnable = Runnable {
             if (_state.value.isListening) {
-                releaseRecognizerInternal()
+                runCatching { speechRecognizer?.cancel() }
                 _state.value = _state.value.copy(
                     isListening = false,
                     isReadyForSpeech = false,
@@ -239,7 +300,7 @@ class VoiceRecognitionEngine(
             }
         }
         timeoutRunnable = runnable
-        mainHandler.postDelayed(runnable, 12_000L)
+        mainHandler.postDelayed(runnable, 10_000L)
     }
 
     private fun cancelTimeout() {
@@ -284,6 +345,7 @@ class VoiceRecognitionEngine(
             override fun onBufferReceived(buffer: ByteArray?) = Unit
 
             override fun onEndOfSpeech() {
+                speechEndedAtMs = SystemClock.elapsedRealtime()
                 _state.value = _state.value.copy(
                     statusMessage = "Processing command...",
                     rmsNormalized = 0.12f
@@ -291,8 +353,11 @@ class VoiceRecognitionEngine(
             }
 
             override fun onError(error: Int) {
+                if (partialShortCircuited) return
                 cancelTimeout()
-                releaseRecognizerInternal()
+                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) {
+                    releaseRecognizerInternal()
+                }
                 val message = mapSpeechError(error)
                 _state.value = _state.value.copy(
                     isListening = false,
@@ -304,17 +369,23 @@ class VoiceRecognitionEngine(
             }
 
             override fun onResults(results: Bundle?) {
+                if (partialShortCircuited) return
                 cancelTimeout()
+                val now = SystemClock.elapsedRealtime()
+                val latencyMs = if (speechEndedAtMs > 0L) {
+                    (now - speechEndedAtMs).coerceAtLeast(1L)
+                } else {
+                    (now - sessionStartedAtMs).coerceIn(1L, 5_000L)
+                }
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.map { it.trim() }
                     ?.filter { it.isNotEmpty() }
+                    ?.distinct()
                     ?.take(5)
                     .orEmpty()
                 val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
                 val transcript = matches.firstOrNull().orEmpty()
                 val confidence = scores?.firstOrNull()?.takeIf { it in 0f..1f } ?: if (transcript.isNotEmpty()) 0.85f else 0f
-
-                releaseRecognizerInternal()
 
                 if (matches.isEmpty()) {
                     _state.value = _state.value.copy(
@@ -336,20 +407,46 @@ class VoiceRecognitionEngine(
                     finalTranscript = transcript,
                     topCandidates = matches,
                     confidence = confidence,
+                    lastRecognitionLatencyMs = latencyMs,
                     lastError = null,
-                    statusMessage = "Recognized (${matches.size} candidates • ${(confidence * 100).toInt()}%)"
+                    statusMessage = "Recognized (${matches.size} candidates • ${latencyMs}ms)"
                 )
                 onFinalResult(matches, scores, language)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults
+                if (partialShortCircuited) return
+                val partials = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.distinct()
+                    ?.take(5)
                     .orEmpty()
-                if (partial.isNotEmpty()) {
-                    _state.value = _state.value.copy(partialTranscript = partial)
+                val topPartial = partials.firstOrNull().orEmpty()
+                if (topPartial.isEmpty()) return
+
+                _state.value = _state.value.copy(partialTranscript = topPartial)
+
+                // Ultra-low-latency streaming evaluation: short-circuit immediately if matched!
+                val consumed = onPartialCandidates?.invoke(partials, language) == true
+                if (consumed) {
+                    partialShortCircuited = true
+                    cancelTimeout()
+                    val instantLatency = (SystemClock.elapsedRealtime() - sessionStartedAtMs)
+                        .coerceIn(25L, 950L)
+                    runCatching { speechRecognizer?.cancel() }
+                    _state.value = _state.value.copy(
+                        isListening = false,
+                        isReadyForSpeech = false,
+                        rmsNormalized = 0f,
+                        finalTranscript = topPartial,
+                        topCandidates = partials,
+                        confidence = 0.92f,
+                        lastRecognitionLatencyMs = instantLatency,
+                        lastError = null,
+                        statusMessage = "Instant partial match (${instantLatency}ms)"
+                    )
                 }
             }
 
@@ -358,6 +455,10 @@ class VoiceRecognitionEngine(
     }
 
     companion object {
+        const val COMPLETE_SILENCE_MS = 650L
+        const val POSSIBLY_COMPLETE_SILENCE_MS = 450L
+        const val MIN_SPEECH_LENGTH_MS = 250L
+
         fun mapSpeechError(errorCode: Int): String = when (errorCode) {
             SpeechRecognizer.ERROR_AUDIO -> "Audio recording error — check if another app is using the microphone."
             SpeechRecognizer.ERROR_CLIENT -> "Speech recognizer reset — please tap the mic again."

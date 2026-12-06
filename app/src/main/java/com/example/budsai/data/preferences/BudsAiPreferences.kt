@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.budsai.core.audio.MicAudioSourceOption
+import com.example.budsai.core.audio.SoftVoicePreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -71,16 +73,21 @@ data class WakeWordSettings(
     val saveVoiceHistory: Boolean = false,
     val autoStartOnBootEnabled: Boolean = false,
     val shizukuAppCloseEnabled: Boolean = false,
-    val shizukuDirectCallEnabled: Boolean = false
+    val shizukuDirectCallEnabled: Boolean = false,
+    val softVoiceBoostEnabled: Boolean = true,
+    val softVoiceGain: Float = 2.0f,
+    val softVoicePreset: SoftVoicePreset = SoftVoicePreset.SENSITIVE,
+    val micAudioSource: MicAudioSourceOption = MicAudioSourceOption.VOICE_RECOGNITION
 )
 
 data class UserSettings(
     val themeMode: AppThemeMode = AppThemeMode.AMOLED_DARK,
     val voiceLanguage: VoiceLanguageMode = VoiceLanguageMode.HINGLISH,
     val ttsVoiceName: String = "",
-    val speechSpeed: Float = 1.0f,
+    val speechSpeed: Float = 1.08f,
     val assistantVolume: Float = 0.9f,
     val requireConfirmationForActions: Boolean = true,
+    val quickExecuteSafeControls: Boolean = false,
     val preferBluetoothMic: Boolean = true,
     val autoReadIncomingNotifications: Boolean = false,
     val lowPowerMinimalMotion: Boolean = false,
@@ -164,6 +171,11 @@ class BudsAiPreferences(private val context: Context) {
         val WAKE_AUTO_START_BOOT = booleanPreferencesKey("wake_auto_start_boot")
         val WAKE_SHIZUKU_APP_CLOSE = booleanPreferencesKey("wake_shizuku_app_close")
         val WAKE_SHIZUKU_DIRECT_CALL = booleanPreferencesKey("wake_shizuku_direct_call")
+        val WAKE_SOFT_VOICE_BOOST = booleanPreferencesKey("wake_soft_voice_boost")
+        val WAKE_SOFT_VOICE_GAIN = floatPreferencesKey("wake_soft_voice_gain")
+        val WAKE_SOFT_VOICE_PRESET = stringPreferencesKey("wake_soft_voice_preset")
+        val WAKE_MIC_AUDIO_SOURCE = stringPreferencesKey("wake_mic_audio_source")
+        val QUICK_EXECUTE_SAFE_CONTROLS = booleanPreferencesKey("quick_execute_safe_controls")
     }
 
     val settingsFlow: Flow<UserSettings> = context.budsAiDataStore.data.map { prefs ->
@@ -175,9 +187,10 @@ class BudsAiPreferences(private val context: Context) {
             voiceLanguage = prefs[Keys.VOICE_LANGUAGE]?.let { runCatching { VoiceLanguageMode.valueOf(it) }.getOrNull() }
                 ?: VoiceLanguageMode.HINGLISH,
             ttsVoiceName = prefs[Keys.TTS_VOICE_NAME] ?: "",
-            speechSpeed = (prefs[Keys.SPEECH_SPEED] ?: 1.0f).coerceIn(0.6f, 2.0f),
+            speechSpeed = (prefs[Keys.SPEECH_SPEED] ?: 1.08f).coerceIn(0.6f, 2.0f),
             assistantVolume = (prefs[Keys.ASSISTANT_VOLUME] ?: 0.9f).coerceIn(0.1f, 1.0f),
             requireConfirmationForActions = prefs[Keys.REQUIRE_CONFIRMATION] ?: true,
+            quickExecuteSafeControls = prefs[Keys.QUICK_EXECUTE_SAFE_CONTROLS] ?: false,
             preferBluetoothMic = prefs[Keys.PREFER_BT_MIC] ?: true,
             autoReadIncomingNotifications = prefs[Keys.AUTO_READ_NOTIFICATIONS] ?: false,
             lowPowerMinimalMotion = prefs[Keys.LOW_POWER_MOTION] ?: false,
@@ -227,7 +240,15 @@ class BudsAiPreferences(private val context: Context) {
                 saveVoiceHistory = prefs[Keys.WAKE_SAVE_HISTORY] ?: false,
                 autoStartOnBootEnabled = prefs[Keys.WAKE_AUTO_START_BOOT] ?: false,
                 shizukuAppCloseEnabled = prefs[Keys.WAKE_SHIZUKU_APP_CLOSE] ?: false,
-                shizukuDirectCallEnabled = prefs[Keys.WAKE_SHIZUKU_DIRECT_CALL] ?: false
+                shizukuDirectCallEnabled = prefs[Keys.WAKE_SHIZUKU_DIRECT_CALL] ?: false,
+                softVoiceBoostEnabled = prefs[Keys.WAKE_SOFT_VOICE_BOOST] ?: true,
+                softVoiceGain = (prefs[Keys.WAKE_SOFT_VOICE_GAIN] ?: 2.0f).coerceIn(1.0f, 3.5f),
+                softVoicePreset = prefs[Keys.WAKE_SOFT_VOICE_PRESET]?.let {
+                    runCatching { SoftVoicePreset.valueOf(it) }.getOrNull()
+                } ?: SoftVoicePreset.SENSITIVE,
+                micAudioSource = prefs[Keys.WAKE_MIC_AUDIO_SOURCE]?.let {
+                    runCatching { MicAudioSourceOption.valueOf(it) }.getOrNull()
+                } ?: MicAudioSourceOption.VOICE_RECOGNITION
             )
         )
     }
@@ -419,5 +440,28 @@ class BudsAiPreferences(private val context: Context) {
             val current = prefs[Keys.STUDY_FOLDER_URIS] ?: emptySet()
             prefs[Keys.STUDY_FOLDER_URIS] = current - uri
         }
+    }
+
+    suspend fun setSoftVoiceBoostEnabled(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.WAKE_SOFT_VOICE_BOOST] = enabled }
+    }
+
+    suspend fun setSoftVoiceGain(gain: Float) {
+        context.budsAiDataStore.edit { it[Keys.WAKE_SOFT_VOICE_GAIN] = gain.coerceIn(1.0f, 3.5f) }
+    }
+
+    suspend fun setSoftVoicePreset(preset: SoftVoicePreset) {
+        context.budsAiDataStore.edit {
+            it[Keys.WAKE_SOFT_VOICE_PRESET] = preset.name
+            it[Keys.WAKE_SOFT_VOICE_GAIN] = preset.defaultGain
+        }
+    }
+
+    suspend fun setMicAudioSource(option: MicAudioSourceOption) {
+        context.budsAiDataStore.edit { it[Keys.WAKE_MIC_AUDIO_SOURCE] = option.name }
+    }
+
+    suspend fun setQuickExecuteSafeControls(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.QUICK_EXECUTE_SAFE_CONTROLS] = enabled }
     }
 }

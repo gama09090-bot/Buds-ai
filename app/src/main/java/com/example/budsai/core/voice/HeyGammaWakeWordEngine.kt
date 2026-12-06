@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.ToneGenerator
+import android.media.audiofx.AutomaticGainControl
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -23,6 +24,8 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
+import com.example.budsai.core.audio.MicAudioSourceOption
+import com.example.budsai.core.audio.SoftVoiceAudioProcessor
 import com.example.budsai.core.bluetooth.BluetoothAudioManager
 import com.example.budsai.core.command.FuzzyPhoneticMatcher
 import com.example.budsai.data.preferences.VoiceLanguageMode
@@ -71,6 +74,10 @@ data class WakeWordEngineState(
     val activeVadSampleRateHz: Int = WakeWordMatcher.SAMPLE_RATE_ULTRA_LOW_POWER_HZ,
     val usingNetworkFallback: Boolean = false,
     val liveMicRms: Float = 0f,
+    val ambientNoiseFloor: Float = 0.006f,
+    val liveSnrDb: Float = 0f,
+    val agcAttached: Boolean = false,
+    val bluetoothSensitivityProfileActive: Boolean = false,
     val speechFramesDetected: Int = 0,
     val consecutiveErrorCount: Int = 0,
     val lastDetectedAtMs: Long = 0L,
@@ -109,6 +116,7 @@ class HeyGammaWakeWordEngine(
     private var forceUltraLowPower: Boolean = false
 
     private var localRecognizer: SpeechRecognizer? = null
+    private val softVoiceProcessor = SoftVoiceAudioProcessor()
     private val micExclusiveLock = AtomicBoolean(false)
     @Volatile private var verifyingPhrase = false
     @Volatile private var pausedForCommand = false
@@ -179,6 +187,7 @@ class HeyGammaWakeWordEngine(
         devicePowerThrottled: Boolean = forceUltraLowPower
     ) {
         val sampleRateChanged = settings.vadSampleRateHz != activeSettings.vadSampleRateHz ||
+            settings.micAudioSource != activeSettings.micAudioSource ||
             devicePowerThrottled != forceUltraLowPower
         activeSettings = settings
         activeLanguage = languageMode
@@ -394,18 +403,10 @@ class HeyGammaWakeWordEngine(
                 val buffer = ShortArray(frameSize)
                 var consecutiveVoiceFrames = 0
                 var shouldVerify = false
+                softVoiceProcessor.reset(sampleRate)
 
-                val recorder = try {
-                    AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                        sampleRate,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        minBuffer
-                    )
-                } catch (_: Exception) {
-                    null
-                }
+                val preferredSource = resolveAudioSourceInt(activeSettings.micAudioSource)
+                val recorder = createAudioRecordWithFallback(preferredSource, sampleRate, minBuffer)
 
                 if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
                     runCatching { recorder?.release() }
@@ -415,6 +416,7 @@ class HeyGammaWakeWordEngine(
                     _state.value = _state.value.copy(
                         phase = WakeEnginePhase.UNAVAILABLE,
                         liveMicRms = 0f,
+                        agcAttached = false,
                         consecutiveErrorCount = consecutiveErrors,
                         statusDetail = "Microphone busy — retrying in ${retryDelay / 1000}s..."
                     )
@@ -422,31 +424,65 @@ class HeyGammaWakeWordEngine(
                     continue
                 }
 
+                // Attach hardware AutomaticGainControl whenever available to lift soft whispers cleanly
+                val agc: AutomaticGainControl? = if (runCatching { AutomaticGainControl.isAvailable() }.getOrDefault(false)) {
+                    runCatching {
+                        AutomaticGainControl.create(recorder.audioSessionId)?.apply {
+                            enabled = activeSettings.softVoiceBoostEnabled
+                        }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+
                 try {
                     consecutiveErrors = 0
                     recorder.startRecording()
+                    val btMicActive = bluetoothAudioManager?.state?.value?.let { it.isConnected && it.earbudsMicExposed } == true
                     _state.value = _state.value.copy(
                         phase = WakeEnginePhase.ARMED_VAD_IDLE,
                         isMonitoring = true,
+                        agcAttached = agc?.enabled == true,
+                        bluetoothSensitivityProfileActive = btMicActive,
                         consecutiveErrorCount = 0,
-                        statusDetail = "Armed (${sampleRate / 1000} kHz PCM VAD) for \"${activeSettings.wakePhrase}\"..."
+                        statusDetail = "Armed (${sampleRate / 1000} kHz Adaptive VAD • ${activeSettings.softVoicePreset.label}) for \"${activeSettings.wakePhrase}\"..."
                     )
                     while (isActive && activeSettings.enabled && !pausedForCommand && !pausedByUser && !verifyingPhrase) {
                         val read = recorder.read(buffer, 0, buffer.size)
                         if (read > 0) {
-                            val rms = WakeWordMatcher.computeNormalizedRms(buffer, read)
-                            val zcr = WakeWordMatcher.computeZeroCrossingRate(buffer, read)
-                            _state.value = _state.value.copy(liveMicRms = rms)
+                            val btActiveNow = bluetoothAudioManager?.state?.value?.let {
+                                it.isScoActive || (it.isConnected && it.earbudsMicExposed)
+                            } == true
+                            val analysis = softVoiceProcessor.processFrame(
+                                samples = buffer,
+                                readCount = read,
+                                softVoiceBoostEnabled = activeSettings.softVoiceBoostEnabled,
+                                configuredGain = activeSettings.softVoiceGain,
+                                preset = activeSettings.softVoicePreset,
+                                sensitivity = activeSettings.sensitivity,
+                                isBluetoothMicActive = btActiveNow
+                            )
+                            _state.value = _state.value.copy(
+                                liveMicRms = analysis.normalizedRms,
+                                ambientNoiseFloor = analysis.noiseFloorRms,
+                                liveSnrDb = analysis.snrDb,
+                                bluetoothSensitivityProfileActive = btActiveNow
+                            )
 
-                            if (WakeWordMatcher.isVoiceActivity(rms, zcr, activeSettings.sensitivity, sampleRate)) {
+                            if (analysis.isSpeechActive) {
                                 consecutiveVoiceFrames++
                             } else {
                                 consecutiveVoiceFrames = (consecutiveVoiceFrames - 1).coerceAtLeast(0)
                             }
 
-                            val requiredFrames = if (activeSettings.batterySavingMode || forceUltraLowPower) 4 else 3
+                            val requiredFrames = when {
+                                activeSettings.softVoicePreset == com.example.budsai.core.audio.SoftVoicePreset.WHISPER &&
+                                    activeSettings.softVoiceBoostEnabled -> 2
+                                activeSettings.batterySavingMode || forceUltraLowPower -> 3
+                                else -> 2
+                            }
                             val now = System.currentTimeMillis()
-                            val cooldownMs = if (activeSettings.batterySavingMode || forceUltraLowPower) 2200L else 1400L
+                            val cooldownMs = if (activeSettings.batterySavingMode || forceUltraLowPower) 1600L else 1000L
 
                             if (consecutiveVoiceFrames >= requiredFrames &&
                                 !WakeWordMatcher.isDuplicateWakeTrigger(now, lastTriggerAtMs, cooldownMs)
@@ -462,10 +498,11 @@ class HeyGammaWakeWordEngine(
                             break
                         }
                         if (activeSettings.batterySavingMode || forceUltraLowPower) {
-                            delay(24L)
+                            delay(16L)
                         }
                     }
                 } finally {
+                    runCatching { agc?.release() }
                     runCatching { recorder.stop() }
                     runCatching { recorder.release() }
                     micExclusiveLock.set(false)
@@ -636,8 +673,18 @@ class HeyGammaWakeWordEngine(
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, hasOnDevice || !activeSettings.allowNetworkSpeechFallback)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    VoiceRecognitionEngine.COMPLETE_SILENCE_MS
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    VoiceRecognitionEngine.POSSIBLY_COMPLETE_SILENCE_MS
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                    VoiceRecognitionEngine.MIN_SPEECH_LENGTH_MS
+                )
             }
 
             runCatching {
@@ -798,6 +845,41 @@ class HeyGammaWakeWordEngine(
             limitationMessage = "Grant RECORD_AUDIO permission to resume Hey Gamma wake-word listening."
         )
         mainHandler.post { onPermissionRevoked?.invoke() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createAudioRecordWithFallback(
+        preferredSource: Int,
+        sampleRate: Int,
+        minBuffer: Int
+    ): AudioRecord? {
+        val candidateSources = listOf(
+            preferredSource,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        ).distinct()
+        for (src in candidateSources) {
+            val rec = runCatching {
+                AudioRecord(
+                    src,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuffer
+                )
+            }.getOrNull()
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                return rec
+            }
+            runCatching { rec?.release() }
+        }
+        return null
+    }
+
+    private fun resolveAudioSourceInt(option: MicAudioSourceOption): Int = when (option) {
+        MicAudioSourceOption.VOICE_RECOGNITION -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+        MicAudioSourceOption.UNPROCESSED -> MediaRecorder.AudioSource.UNPROCESSED
+        MicAudioSourceOption.MIC -> MediaRecorder.AudioSource.MIC
     }
 
     fun destroy() {

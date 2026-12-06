@@ -1,6 +1,7 @@
 package com.example.budsai.core.command
 
 import com.example.budsai.data.preferences.VoiceLanguageMode
+import com.example.budsai.features.applications.AppDeepLinkSpec
 import com.example.budsai.features.applications.InstalledAppInfo
 import com.example.budsai.features.files.RankedLocalFileMatch
 import com.example.budsai.features.media.YouTubeSmartSearchEngine
@@ -49,6 +50,39 @@ sealed interface PendingConfirmationTarget {
     ) : PendingConfirmationTarget {
         override val totalCandidates: Int get() = candidates.size
         val activeApp: InstalledAppInfo get() = candidates[activeIndex.coerceIn(0, candidates.lastIndex)]
+    }
+
+    data class LocalSong(
+        val candidates: List<RankedLocalFileMatch>,
+        override val activeIndex: Int = 0,
+        val query: String
+    ) : PendingConfirmationTarget {
+        override val totalCandidates: Int get() = candidates.size
+        val activeSong: RankedLocalFileMatch get() = candidates[activeIndex.coerceIn(0, candidates.lastIndex)]
+    }
+
+    data class AppDeepLink(
+        val spec: AppDeepLinkSpec
+    ) : PendingConfirmationTarget {
+        override val totalCandidates: Int get() = 1
+        override val activeIndex: Int get() = 0
+    }
+
+    data class GuidedMessageSend(
+        val appName: String,
+        val contactName: String,
+        val messageBody: String
+    ) : PendingConfirmationTarget {
+        override val totalCandidates: Int get() = 1
+        override val activeIndex: Int get() = 0
+    }
+
+    data class SensitiveSettingChange(
+        val settingLabel: String,
+        val command: ParsedCommand
+    ) : PendingConfirmationTarget {
+        override val totalCandidates: Int get() = 1
+        override val activeIndex: Int get() = 0
     }
 }
 
@@ -227,6 +261,46 @@ object PreActionConfirmationEngine {
                     "Aapke phone mein ${app.label} app mila hai.$nextHint"
                 }
             }
+
+            is PendingConfirmationTarget.LocalSong -> {
+                val song = target.activeSong.file
+                val nextHint = if (target.totalCandidates > 1) {
+                    if (isEnglishOnly) " Say Play, Next, or Cancel."
+                    else " Kya main yeh song play karoon? Haan, Next, ya Cancel boliye."
+                } else {
+                    if (isEnglishOnly) " Should I play it? Say Yes or Cancel."
+                    else " Kya main yeh song play karoon? Haan ya Cancel boliye."
+                }
+                if (isEnglishOnly) {
+                    "Found local song ${song.displayName} in ${song.parentFolder}.$nextHint"
+                } else {
+                    "Phone mein ${song.displayName} mila hai.$nextHint"
+                }
+            }
+
+            is PendingConfirmationTarget.AppDeepLink -> {
+                if (isEnglishOnly) {
+                    "Open ${target.spec.appLabel} and search for ${target.spec.query}? Say Yes or Cancel."
+                } else {
+                    "Kya main ${target.spec.appLabel} mein ${target.spec.query} khol doon? Haan ya Cancel boliye."
+                }
+            }
+
+            is PendingConfirmationTarget.GuidedMessageSend -> {
+                if (isEnglishOnly) {
+                    "Should I send '${target.messageBody}' to ${target.contactName} on ${target.appName}? Say Yes to send or Cancel."
+                } else {
+                    "Kya main ${target.contactName} ko '${target.messageBody}' send karoon? Haan ya Cancel boliye."
+                }
+            }
+
+            is PendingConfirmationTarget.SensitiveSettingChange -> {
+                if (isEnglishOnly) {
+                    "Confirm ${target.settingLabel}? Say Yes or Cancel."
+                } else {
+                    "Kya main ${target.settingLabel} kar doon? Haan ya Cancel boliye."
+                }
+            }
         }
     }
 
@@ -247,5 +321,15 @@ object PreActionConfirmationEngine {
             val a = target.activeApp
             "(${target.activeIndex + 1}/${target.totalCandidates}) Open ${a.label}?"
         }
+        is PendingConfirmationTarget.LocalSong -> {
+            val s = target.activeSong
+            "(${target.activeIndex + 1}/${target.totalCandidates}) Play ${s.file.displayName} (${s.file.parentFolder})"
+        }
+        is PendingConfirmationTarget.AppDeepLink ->
+            "Search \"${target.spec.query}\" in ${target.spec.appLabel}?"
+        is PendingConfirmationTarget.GuidedMessageSend ->
+            "Send '${target.messageBody}' to ${target.contactName}?"
+        is PendingConfirmationTarget.SensitiveSettingChange ->
+            "Confirm: ${target.settingLabel}?"
     }
 }

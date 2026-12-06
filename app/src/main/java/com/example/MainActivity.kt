@@ -193,6 +193,9 @@ private fun BudsAiRootScaffold(
     val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
     val missingFileQuery by viewModel.missingFileQueryForSafWizard.collectAsStateWithLifecycle()
     val indexedLocalFilesCount by viewModel.indexedLocalFilesCount.collectAsStateWithLifecycle()
+    val indexedAppsCount by viewModel.indexedAppsCount.collectAsStateWithLifecycle()
+    val accessibilityAgentState by viewModel.accessibilityAgentState.collectAsStateWithLifecycle()
+    val lastResponseLatencyMs by viewModel.lastResponseLatencyMs.collectAsStateWithLifecycle()
     val isNewPipeInstalled by viewModel.isNewPipeInstalled.collectAsStateWithLifecycle()
     val assistantIntegrationState by viewModel.assistantIntegrationState.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
@@ -749,7 +752,19 @@ private fun BudsAiRootScaffold(
                                 onToggleKeepNewPipeAlive = { viewModel.setKeepNewPipeAlive(it) },
                                 onToggleShizukuFullPdfStorage = { viewModel.setShizukuFullPdfStorage(it) },
                                 onToggleShizukuAutoAllowNotifListener = { viewModel.setShizukuAutoAllowNotificationListener(it) },
-                                onToggleWakeScreenOfficialYouTube = { viewModel.setWakeScreenForOfficialYouTube(it) }
+                                onToggleWakeScreenOfficialYouTube = { viewModel.setWakeScreenForOfficialYouTube(it) },
+                                speechState = speechState,
+                                accessibilityAgentState = accessibilityAgentState,
+                                indexedAppsCount = indexedAppsCount,
+                                indexedFilesCount = indexedLocalFilesCount,
+                                lastResponseLatencyMs = lastResponseLatencyMs,
+                                onToggleSoftVoiceBoost = { viewModel.setSoftVoiceBoostEnabled(it) },
+                                onSelectSoftVoicePreset = { viewModel.setSoftVoicePreset(it) },
+                                onSoftVoiceGainChange = { viewModel.setSoftVoiceGain(it) },
+                                onSelectMicAudioSource = { viewModel.setMicAudioSource(it) },
+                                onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
+                                onRefreshAppIndex = { viewModel.refreshInstalledApps(); viewModel.reindexLocalFiles(silent = false) },
+                                onToggleQuickExecuteSafeControls = { viewModel.setQuickExecuteSafeControls(it) }
                             )
                         }
 

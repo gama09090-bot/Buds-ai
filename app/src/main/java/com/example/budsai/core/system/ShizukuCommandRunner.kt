@@ -393,6 +393,40 @@ class ShizukuCommandRunner(context: Context) {
             executeWhitelistedArgs(listOf("dumpsys", "deviceidle", "whitelist", "+$newPipePackage"))
         }
 
+    suspend fun setWifiEnabled(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!refreshConnectionState().isConnected) return@withContext false
+        executeWhitelistedArgs(listOf("svc", "wifi", if (enabled) "enable" else "disable"))
+    }
+
+    suspend fun setMobileDataEnabled(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!refreshConnectionState().isConnected) return@withContext false
+        executeWhitelistedArgs(listOf("svc", "data", if (enabled) "enable" else "disable"))
+    }
+
+    suspend fun setBluetoothEnabled(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!refreshConnectionState().isConnected) return@withContext false
+        executeWhitelistedArgs(listOf("svc", "bluetooth", if (enabled) "enable" else "disable"))
+    }
+
+    suspend fun setScreenBrightness(level0To255: Int): Boolean = withContext(Dispatchers.IO) {
+        if (!refreshConnectionState().isConnected) return@withContext false
+        val clamped = level0To255.coerceIn(5, 255)
+        executeWhitelistedArgs(listOf("settings", "put", "system", "screen_brightness_mode", "0"))
+        executeWhitelistedArgs(listOf("settings", "put", "system", "screen_brightness", clamped.toString()))
+    }
+
+    suspend fun setAutoRotateEnabled(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!refreshConnectionState().isConnected) return@withContext false
+        executeWhitelistedArgs(
+            listOf("settings", "put", "system", "accelerometer_rotation", if (enabled) "1" else "0")
+        )
+    }
+
+    suspend fun setDarkModeEnabled(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!refreshConnectionState().isConnected) return@withContext false
+        executeWhitelistedArgs(listOf("cmd", "uimode", "night", if (enabled) "yes" else "no"))
+    }
+
     private fun executeWhitelistedArgs(args: List<String>): Boolean {
         val pkg = appContext.packageName
         if (!ShizukuCommandWhitelist.isCommandAllowed(args, pkg)) return false

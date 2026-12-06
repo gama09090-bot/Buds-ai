@@ -3,13 +3,17 @@ package com.example.budsai.viewmodel
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.budsai.BudsAiApplication
+import com.example.budsai.core.audio.MicAudioSourceOption
+import com.example.budsai.core.audio.SoftVoicePreset
 import com.example.budsai.core.audio.TtsState
 import com.example.budsai.core.bluetooth.BluetoothAudioState
 import com.example.budsai.core.bluetooth.EarbudsBluetoothState
 import com.example.budsai.core.command.CommandCategory
+import com.example.budsai.core.command.CompoundCommandPlanner
 import com.example.budsai.core.command.ConfirmationDecision
 import com.example.budsai.core.command.ParsedCommand
 import com.example.budsai.core.command.PendingConfirmationTarget
@@ -39,6 +43,7 @@ import com.example.budsai.data.preferences.MicrophoneSourcePreference
 import com.example.budsai.data.preferences.PreferredVideoPlayer
 import com.example.budsai.data.preferences.UserSettings
 import com.example.budsai.data.preferences.VoiceLanguageMode
+import com.example.budsai.features.applications.InstalledAppIndexer
 import com.example.budsai.features.applications.InstalledAppInfo
 import com.example.budsai.features.files.IndexedLocalFile
 import com.example.budsai.features.media.ActiveMediaInfo
@@ -46,7 +51,9 @@ import com.example.budsai.features.media.YouTubeVideoCandidate
 import com.example.budsai.features.notifications.LiveNotificationItem
 import com.example.budsai.features.notifications.NotificationBridge
 import com.example.budsai.features.pdf.PdfPageContent
+import com.example.budsai.services.AccessibilityAgentState
 import com.example.budsai.services.AssistantIntegrationState
+import com.example.budsai.services.BudsAccessibilityAgentService
 import com.example.budsai.services.BudsAiVoiceInteractionService
 import com.example.budsai.services.BudsAiVoiceService
 import com.example.budsai.services.CommandProcessingService
@@ -59,6 +66,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -167,6 +175,18 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     val shizukuPowerState: StateFlow<ShizukuPowerState> = app.shizukuCommandRunner.state
     val assistantIntegrationState: StateFlow<AssistantIntegrationState> =
         BudsAiVoiceInteractionService.assistantState
+    val accessibilityAgentState: StateFlow<AccessibilityAgentState> =
+        BudsAccessibilityAgentService.agentState
+    val indexedAppsCount: StateFlow<Int> = app.installedAppIndexer.cachedApps
+        .map { it.size }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = 0
+        )
+
+    private val _lastResponseLatencyMs = MutableStateFlow(0L)
+    val lastResponseLatencyMs: StateFlow<Long> = _lastResponseLatencyMs.asStateFlow()
 
     private val _shizukuAutoUnlockReport = MutableStateFlow<ShizukuAutoUnlockReport?>(null)
     val shizukuAutoUnlockReport: StateFlow<ShizukuAutoUnlockReport?> = _shizukuAutoUnlockReport.asStateFlow()
@@ -205,19 +225,25 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     private val _navigationEvent = MutableStateFlow<String?>(null)
     val navigationEvent: StateFlow<String?> = _navigationEvent.asStateFlow()
 
-    private val voiceEngine = VoiceRecognitionEngine(application) { candidates, scores, lang ->
-        app.audioTtsEngine.releaseInputRouting()
-        if (_pendingConfirmation.value != null) {
-            handleConfirmationVoiceCandidates(candidates)
-            return@VoiceRecognitionEngine
+    private val voiceEngine = VoiceRecognitionEngine(
+        context = application,
+        onPartialCandidates = { partials, lang ->
+            handlePartialVoiceCandidates(partials, lang)
+        },
+        onFinalResult = { candidates, scores, lang ->
+            app.audioTtsEngine.releaseInputRouting()
+            if (_pendingConfirmation.value != null) {
+                handleConfirmationVoiceCandidates(candidates)
+                return@VoiceRecognitionEngine
+            }
+            if (settings.value.wakeWord.enabled) {
+                BudsAiVoiceService.markCommandProcessing(app)
+            } else {
+                BudsAiVoiceService.stop(app)
+            }
+            handleCommandCandidates(candidates, scores, lang)
         }
-        if (settings.value.wakeWord.enabled) {
-            BudsAiVoiceService.markCommandProcessing(app)
-        } else {
-            BudsAiVoiceService.stop(app)
-        }
-        handleCommandCandidates(candidates, scores, lang)
-    }
+    )
 
     private val wakeWordEngine = HeyGammaWakeWordEngine(
         context = application,
@@ -369,7 +395,8 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshInstalledApps() {
         viewModelScope.launch(Dispatchers.IO) {
-            _installedApps.value = app.appLauncherEngine.discoverLaunchableApps()
+            val indexed = app.installedAppIndexer.refreshNow()
+            _installedApps.value = indexed.map { it.toInstalledAppInfo() }
         }
     }
 
@@ -553,6 +580,52 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    /**
+     * Ultra-low-latency streaming partial-result short-circuit (<200ms).
+     * Immediately acts on confirmation replies ("haan", "yes", "no", "next") and, when
+     * Quick Execute Safe Controls is opted in, on unambiguous harmless instant commands.
+     */
+    private fun handlePartialVoiceCandidates(
+        partials: List<String>,
+        language: VoiceLanguageMode
+    ): Boolean {
+        if (partials.isEmpty()) return false
+        val startedAt = SystemClock.elapsedRealtime()
+
+        // 1. Instant confirmation response (<200ms) while confirmation gate is open
+        if (_pendingConfirmation.value != null) {
+            val decision = PreActionConfirmationEngine.classifyConfirmationUtterance(partials)
+            if (decision != ConfirmationDecision.UNRECOGNIZED) {
+                app.audioTtsEngine.releaseInputRouting()
+                when (decision) {
+                    ConfirmationDecision.APPROVE -> approvePendingConfirmation()
+                    ConfirmationDecision.NEXT -> nextPendingConfirmation()
+                    ConfirmationDecision.CANCEL -> cancelPendingConfirmation(timedOut = false)
+                    ConfirmationDecision.UNRECOGNIZED -> Unit
+                }
+                _lastResponseLatencyMs.value = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(35L)
+                return true
+            }
+            return false
+        }
+
+        // 2. Unambiguous instant safe commands when user enables Quick Execute Safe Controls
+        if (settings.value.quickExecuteSafeControls) {
+            val instantCmd = CompoundCommandPlanner.detectInstantPartialCommand(partials)
+            if (instantCmd != null) {
+                app.audioTtsEngine.releaseInputRouting()
+                viewModelScope.launch {
+                    val t0 = SystemClock.elapsedRealtime()
+                    executeParsedCommand(instantCmd, language)
+                    _lastResponseLatencyMs.value = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(25L)
+                }
+                return true
+            }
+        }
+
+        return false
+    }
+
     private fun handleCommandCandidates(
         candidates: List<String>,
         confidenceScores: FloatArray?,
@@ -561,6 +634,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
         val cleanCandidates = candidates.map { it.trim() }.filter { it.isNotEmpty() }.take(5)
         if (cleanCandidates.isEmpty()) return
         val primaryTranscript = cleanCandidates.first()
+        val pipelineStartMs = SystemClock.elapsedRealtime()
 
         viewModelScope.launch {
             val cfg = repository.currentSettings()
@@ -570,6 +644,33 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
             _assistantState.value = _assistantState.value.copy(
                 activationStage = WakeActivationStage.PROCESSING_COMMAND
             )
+
+            // Multi-step Compound Command Planner (splits on "aur", "and", "phir", "uske baad", "then", max 3 steps)
+            if (currentDialog == PendingDialogState.Idle) {
+                val compoundSteps = CompoundCommandPlanner.splitCompoundCommand(primaryTranscript)
+                if (compoundSteps.size > 1) {
+                    _assistantState.value = _assistantState.value.copy(lastSpokenText = primaryTranscript)
+                    for (stepText in compoundSteps) {
+                        val parsedStep = app.commandEngine.parseBestCandidate(
+                            candidates = listOf(stepText),
+                            confidenceScores = confidenceScores,
+                            customAliases = aliases,
+                            wakePhrase = cfg.wakeWord.wakePhrase
+                        )
+                        if (parsedStep.category == CommandCategory.UNKNOWN_COMMAND) continue
+                        val openedGate = executeParsedCommand(
+                            command = parsedStep,
+                            language = language,
+                            allCandidates = listOf(stepText)
+                        )
+                        if (openedGate) break
+                    }
+                    val execMs = (SystemClock.elapsedRealtime() - pipelineStartMs).coerceAtLeast(15L)
+                    _lastResponseLatencyMs.value = execMs
+                    return@launch
+                }
+            }
+
             val parsedIfIdle = if (currentDialog == PendingDialogState.Idle) {
                 app.commandEngine.parseBestCandidate(
                     candidates = cleanCandidates,
@@ -616,6 +717,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                     confidence,
                     outcome.success
                 )
+                _lastResponseLatencyMs.value = (SystemClock.elapsedRealtime() - pipelineStartMs).coerceAtLeast(15L)
                 return@launch
             }
 
@@ -623,14 +725,26 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
             val commandToRun = turn.readyToExecute
             if (commandToRun == null) {
                 publishReply(turn.spokenPrompt, speak = true)
+                _lastResponseLatencyMs.value = (SystemClock.elapsedRealtime() - pipelineStartMs).coerceAtLeast(15L)
                 return@launch
             }
 
-            executeParsedCommand(commandToRun, language)
+            executeParsedCommand(commandToRun, language, allCandidates = cleanCandidates)
+            val sttMs = voiceEngine.state.value.lastRecognitionLatencyMs
+            val execMs = (SystemClock.elapsedRealtime() - pipelineStartMs).coerceAtLeast(10L)
+            _lastResponseLatencyMs.value = if (sttMs in 1L..3_000L) (sttMs + execMs) else execMs
         }
     }
 
-    private suspend fun executeParsedCommand(command: ParsedCommand, language: VoiceLanguageMode) {
+    /**
+     * Executes a single parsed command. Returns `true` if the Mandatory Pre-Action Confirmation Gate
+     * was opened (so compound command chains pause cleanly awaiting user confirmation).
+     */
+    private suspend fun executeParsedCommand(
+        command: ParsedCommand,
+        language: VoiceLanguageMode,
+        allCandidates: List<String> = listOf(command.rawText)
+    ): Boolean {
         val cfg = repository.currentSettings()
         val perm = permissionManager.inspect()
         _permissions.value = perm
@@ -645,12 +759,28 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                     _navigationEvent.value = "pdf"
                     reply = "Opening built-in BUDS AI PDF Reader."
                 } else {
-                    val appsList = _installedApps.value.ifEmpty {
-                        app.appLauncherEngine.discoverLaunchableApps().also { _installedApps.value = it }
+                    val searchQueries = (listOf(command.target) + allCandidates)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                    val rankedApps = app.installedAppIndexer.findTopMatches(searchQueries, limit = 3)
+                    val topApps = rankedApps.map { it.appInfo }.ifEmpty {
+                        val appsList = _installedApps.value.ifEmpty {
+                            app.installedAppIndexer.refreshNow().map { it.toInstalledAppInfo() }
+                                .also { _installedApps.value = it }
+                        }
+                        app.appLauncherEngine.findTopMatches(command.target, appsList, limit = 3)
                     }
-                    val topApps = app.appLauncherEngine.findTopMatches(command.target, appsList, limit = 3)
+                    val topConfidence = rankedApps.firstOrNull()?.confidence ?: 0.80f
+
                     if (topApps.isNotEmpty()) {
-                        if (cfg.alwaysAskBeforeOpening) {
+                        val mustConfirm = CompoundCommandPlanner.requiresConfirmation(
+                            category = CommandCategory.APP_OPEN,
+                            matchConfidence = topConfidence,
+                            alwaysAskBeforeOpening = cfg.alwaysAskBeforeOpening,
+                            quickExecuteSafeControls = cfg.quickExecuteSafeControls
+                        )
+                        if (mustConfirm) {
                             presentPreActionConfirmation(
                                 PendingConfirmationTarget.AppLaunch(
                                     candidates = topApps,
@@ -658,7 +788,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                                     spokenQuery = command.target
                                 )
                             )
-                            return
+                            return true
                         } else {
                             val outcome = app.smartPlaybackExecutor.executeConfirmedAppLaunch(
                                 app = topApps.first(),
@@ -820,7 +950,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                                     fallbackSearchQuery = command.target
                                 )
                             )
-                            return
+                            return true
                         } else {
                             val chosen = discovery.topCandidates.first()
                             lastConfirmedYouTubeVideo = chosen
@@ -839,7 +969,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                         presentPreActionConfirmation(
                             PendingConfirmationTarget.YouTubeFallbackSearch(query = command.target)
                         )
-                        return
+                        return true
                     } else {
                         val outcome = app.mediaAndSearchEngine.searchYouTube(command.target)
                         reply = outcome.message
@@ -866,7 +996,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                             fallbackSearchQuery = cachedVideo.title
                         )
                     )
-                    return
+                    return true
                 } else {
                     val outcome = app.smartPlaybackExecutor.executeConfirmedVideoPlayback(
                         video = cachedVideo,
@@ -1011,7 +1141,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                                 query = command.target
                             )
                         )
-                        return
+                        return true
                     } else {
                         val chosen = matches.first().file
                         val shouldSpeakPage = command.category == CommandCategory.PDF_READ
@@ -1050,7 +1180,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                             query = cachedFile.displayName
                         )
                     )
-                    return
+                    return true
                 } else {
                     val opened = openIndexedLocalFile(cachedFile, cfg, autoReadAloud = false)
                     succeeded = opened
@@ -1167,8 +1297,241 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                 reply = "Yes, I'm listening."
             }
 
+            CommandCategory.TORCH_ON -> {
+                val outcome = app.deviceSettingsController.setTorch(true)
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.TORCH_OFF -> {
+                val outcome = app.deviceSettingsController.setTorch(false)
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.VOLUME_SET -> {
+                val pct = command.target.toIntOrNull() ?: 50
+                val outcome = app.deviceSettingsController.setVolumePercent(pct)
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.VOLUME_MUTE -> {
+                val mute = !command.target.equals("OFF", ignoreCase = true)
+                val outcome = app.deviceSettingsController.setMuted(mute)
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.BRIGHTNESS_SET -> {
+                val pct = command.target.toIntOrNull() ?: 50
+                val outcome = app.deviceSettingsController.setBrightnessPercent(pct)
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.WIFI_TOGGLE -> {
+                val enable = !command.target.equals("OFF", ignoreCase = true)
+                val outcome = app.deviceSettingsController.setWifiEnabled(enable)
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.MOBILE_DATA_TOGGLE -> {
+                val enable = !command.target.equals("OFF", ignoreCase = true)
+                presentPreActionConfirmation(
+                    PendingConfirmationTarget.SensitiveSettingChange(
+                        settingLabel = if (enable) "Turn Mobile Data ON" else "Turn Mobile Data OFF",
+                        command = command
+                    )
+                )
+                return true
+            }
+
+            CommandCategory.BLUETOOTH_TOGGLE -> {
+                val enable = !command.target.equals("OFF", ignoreCase = true)
+                val outcome = app.deviceSettingsController.setBluetoothEnabled(enable)
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.DARK_MODE_TOGGLE -> {
+                val enable = !command.target.equals("OFF", ignoreCase = true)
+                val outcome = app.deviceSettingsController.setDarkModeEnabled(enable)
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.DND_TOGGLE -> {
+                val enable = !command.target.equals("OFF", ignoreCase = true)
+                presentPreActionConfirmation(
+                    PendingConfirmationTarget.SensitiveSettingChange(
+                        settingLabel = if (enable) "Turn Do Not Disturb ON" else "Turn Do Not Disturb OFF",
+                        command = command
+                    )
+                )
+                return true
+            }
+
+            CommandCategory.AUTO_ROTATE_TOGGLE -> {
+                val enable = !command.target.equals("OFF", ignoreCase = true)
+                val outcome = app.deviceSettingsController.setAutoRotateEnabled(enable)
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.OPEN_SETTINGS_PAGE -> {
+                val outcome = app.deviceSettingsController.openSettingsPage(command.target)
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.APP_DEEP_LINK_SEARCH -> {
+                val spec = InstalledAppIndexer.resolveDeepLinkSpec(
+                    appQuery = command.target,
+                    searchQuery = command.secondaryPayload,
+                    installedApps = app.installedAppIndexer.getSnapshotOrRefresh()
+                )
+                if (spec == null) {
+                    succeeded = false
+                    reply = "Could not build deep-link search for \"${command.target}\"."
+                } else if (cfg.alwaysAskBeforeOpening) {
+                    presentPreActionConfirmation(PendingConfirmationTarget.AppDeepLink(spec))
+                    return true
+                } else {
+                    val outcome = app.installedAppIndexer.launchDeepLink(spec)
+                    reply = outcome.message
+                    succeeded = outcome.success
+                }
+            }
+
+            CommandCategory.LOCAL_SONG_PLAY -> {
+                val matches = app.localSmartFileIndexer.findBestLocalSongs(
+                    query = command.target,
+                    studyFolderUris = effectiveStudyFolders(cfg),
+                    limit = 3
+                )
+                _indexedLocalFilesCount.value = app.localSmartFileIndexer.cachedCount()
+                if (matches.isEmpty()) {
+                    succeeded = false
+                    reply = if (language == VoiceLanguageMode.ENGLISH) {
+                        "No local audio track matching \"${command.target}\" found on your device."
+                    } else {
+                        "Phone mein \"${command.target}\" naam ka koi local song nahi mila."
+                    }
+                } else if (cfg.alwaysAskBeforeOpening) {
+                    presentPreActionConfirmation(
+                        PendingConfirmationTarget.LocalSong(
+                            candidates = matches,
+                            activeIndex = 0,
+                            query = command.target
+                        )
+                    )
+                    return true
+                } else {
+                    val outcome = app.smartPlaybackExecutor.executeConfirmedLocalSongPlayback(
+                        song = matches.first().file,
+                        onStopMicAndVad = { stopMicAndPauseVadForPlayback() }
+                    )
+                    reply = outcome.message
+                    succeeded = outcome.success
+                }
+            }
+
+            CommandCategory.UI_CLICK -> {
+                val outcome = BudsAccessibilityAgentService.executeAction { it.clickByText(command.target) }
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.UI_TYPE -> {
+                val submit = command.secondaryPayload.equals("SUBMIT_SEARCH", ignoreCase = true)
+                val outcome = BudsAccessibilityAgentService.executeAction { it.typeText(command.target, submitSearch = submit) }
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.UI_SCROLL_DOWN -> {
+                val outcome = BudsAccessibilityAgentService.executeAction { it.scrollDown() }
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.UI_SCROLL_UP -> {
+                val outcome = BudsAccessibilityAgentService.executeAction { it.scrollUp() }
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.UI_BACK -> {
+                val outcome = BudsAccessibilityAgentService.executeAction { it.performBack() }
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.UI_HOME -> {
+                val outcome = if (BudsAccessibilityAgentService.isConnected()) {
+                    BudsAccessibilityAgentService.executeAction { it.performHome() }
+                } else {
+                    navigateToHomeScreen()
+                    com.example.budsai.features.media.ActionOutcome(true, "Returned to Home screen.")
+                }
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.UI_RECENTS -> {
+                val outcome = BudsAccessibilityAgentService.executeAction { it.openRecents() }
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.UI_NOTIFICATIONS -> {
+                val outcome = BudsAccessibilityAgentService.executeAction { it.openNotifications() }
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.UI_SCREENSHOT -> {
+                val outcome = BudsAccessibilityAgentService.executeAction { it.takeScreenshot() }
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.UI_READ_SCREEN -> {
+                val outcome = BudsAccessibilityAgentService.executeAction { it.readScreenSummary() }
+                reply = outcome.message
+                succeeded = outcome.success
+            }
+
+            CommandCategory.WHATSAPP_GUIDED_SEND -> {
+                val contact = command.target.ifBlank { "recipient" }
+                val body = command.secondaryPayload.trim()
+                // Open WhatsApp with pre-filled share/send text, then ALWAYS stop for mandatory voice confirmation before Send!
+                val waIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    setPackage("com.whatsapp")
+                    putExtra(Intent.EXTRA_TEXT, body)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { app.startActivity(waIntent) }
+                    .onFailure {
+                        app.installedAppIndexer.findTopMatches(listOf("whatsapp"), limit = 1).firstOrNull()?.let { match ->
+                            app.appLauncherEngine.launchPackage(match.appInfo)
+                        }
+                    }
+                presentPreActionConfirmation(
+                    PendingConfirmationTarget.GuidedMessageSend(
+                        appName = "WhatsApp",
+                        contactName = contact,
+                        messageBody = body
+                    )
+                )
+                return true
+            }
+
             CommandCategory.HELP -> {
-                reply = "Aap bol sakte hain: Hey Gamma open YouTube, Close Instagram, Battery kitni hai, Aaj kya tarikh hai, Agla song chalao, Volume kam karo, Call 12345, ya What time is it."
+                reply = "Aap bol sakte hain: Torch jalao, Brightness 40% karo, Wi-Fi on karo, Chrome mein weather search karo, Phone mein Kesariya bajao, Neeche scroll karo, Screen padho, ya YouTube par Tamma Tamma chalao."
             }
 
             CommandCategory.UNKNOWN_COMMAND -> {
@@ -1187,7 +1550,8 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
             CommandCategory.PDF_PREV_PAGE,
             CommandCategory.PDF_RESUME,
             CommandCategory.YOUTUBE_SEARCH,
-            CommandCategory.REPLAY_LAST_MEDIA
+            CommandCategory.REPLAY_LAST_MEDIA,
+            CommandCategory.LOCAL_SONG_PLAY
         )
         val shouldResumeWakeWord = command.category != CommandCategory.STOP_LISTENING && settings.value.wakeWord.enabled
         publishReply(
@@ -1209,6 +1573,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
             confidence = command.confidence,
             succeeded = succeeded
         )
+        return false
     }
 
     // --- Mandatory Pre-Action Permission & Confirmation Gate (Half-Duplex Echo-Safe) ---
@@ -1367,6 +1732,52 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     shouldSpeakReply = !outcome.success
                 }
+
+                is PendingConfirmationTarget.LocalSong -> {
+                    val song = target.activeSong.file
+                    val outcome = app.smartPlaybackExecutor.executeConfirmedLocalSongPlayback(
+                        song = song,
+                        onStopMicAndVad = { stopMicAndPauseVadForPlayback() }
+                    )
+                    reply = outcome.message
+                    limitation = outcome.limitationNote
+                    succeeded = outcome.success
+                    shouldSpeakReply = !outcome.success
+                }
+
+                is PendingConfirmationTarget.AppDeepLink -> {
+                    stopMicAndPauseVadForPlayback()
+                    val outcome = app.installedAppIndexer.launchDeepLink(target.spec)
+                    reply = outcome.message
+                    limitation = outcome.limitationNote
+                    succeeded = outcome.success
+                    shouldSpeakReply = !outcome.success
+                }
+
+                is PendingConfirmationTarget.GuidedMessageSend -> {
+                    val outcome = if (BudsAccessibilityAgentService.isConnected()) {
+                        BudsAccessibilityAgentService.executeAction { it.clickSendButtonAfterConfirmation() }
+                    } else {
+                        NotificationBridge.sendDirectReply(app, target.contactName, target.messageBody, null)
+                    }
+                    reply = outcome.message
+                    limitation = outcome.limitationNote
+                    succeeded = outcome.success
+                    shouldSpeakReply = true
+                }
+
+                is PendingConfirmationTarget.SensitiveSettingChange -> {
+                    val enable = !target.command.target.equals("OFF", ignoreCase = true)
+                    val outcome = when (target.command.category) {
+                        CommandCategory.MOBILE_DATA_TOGGLE -> app.deviceSettingsController.setMobileDataEnabled(enable)
+                        CommandCategory.DND_TOGGLE -> app.deviceSettingsController.setDoNotDisturb(enable)
+                        else -> com.example.budsai.features.media.ActionOutcome(true, "${target.settingLabel} applied.")
+                    }
+                    reply = outcome.message
+                    limitation = outcome.limitationNote
+                    succeeded = outcome.success
+                    shouldSpeakReply = true
+                }
             }
 
             _assistantState.value = _assistantState.value.copy(
@@ -1398,6 +1809,13 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 t.copy(activeIndex = (t.activeIndex + 1) % t.candidates.size)
             }
+            is PendingConfirmationTarget.LocalSong -> {
+                if (t.candidates.size <= 1) {
+                    presentPreActionConfirmation(t)
+                    return
+                }
+                t.copy(activeIndex = (t.activeIndex + 1) % t.candidates.size)
+            }
             is PendingConfirmationTarget.AppLaunch -> {
                 if (t.candidates.size <= 1) {
                     presentPreActionConfirmation(t)
@@ -1405,7 +1823,10 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 t.copy(activeIndex = (t.activeIndex + 1) % t.candidates.size)
             }
-            is PendingConfirmationTarget.YouTubeFallbackSearch -> t
+            is PendingConfirmationTarget.YouTubeFallbackSearch,
+            is PendingConfirmationTarget.AppDeepLink,
+            is PendingConfirmationTarget.GuidedMessageSend,
+            is PendingConfirmationTarget.SensitiveSettingChange -> t
         }
         presentPreActionConfirmation(nextTarget)
     }
@@ -1800,6 +2221,28 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     fun setWakeScreenForOfficialYouTube(enabled: Boolean) = viewModelScope.launch {
         repository.setWakeScreenForOfficialYouTube(enabled)
     }
+    fun setSoftVoiceBoostEnabled(enabled: Boolean) = viewModelScope.launch {
+        repository.setSoftVoiceBoostEnabled(enabled)
+    }
+    fun setSoftVoicePreset(preset: SoftVoicePreset) = viewModelScope.launch {
+        repository.setSoftVoicePreset(preset)
+        repository.setSoftVoiceGain(preset.defaultGain)
+    }
+    fun setSoftVoiceGain(gain: Float) = viewModelScope.launch {
+        repository.setSoftVoiceGain(gain)
+    }
+    fun setMicAudioSource(option: MicAudioSourceOption) = viewModelScope.launch {
+        repository.setMicAudioSource(option)
+    }
+    fun setQuickExecuteSafeControls(enabled: Boolean) = viewModelScope.launch {
+        repository.setQuickExecuteSafeControls(enabled)
+    }
+    fun openAccessibilitySettings() {
+        val opened = BudsAccessibilityAgentService.openAccessibilitySettings(app)
+        if (!opened) {
+            publishReply("Could not open Android Accessibility Settings.", speak = false)
+        }
+    }
 
     // --- System Default Assistant, Unrestricted Battery & Shizuku Power Actions ---
 
@@ -1919,6 +2362,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
         BudsAiVoiceService.onConfirmationCancelRequested = null
         app.bluetoothAudioManager.onConnectionChanged = null
         app.bluetoothManager.stopDiscovery()
+        app.smartPlaybackExecutor.stopLocalSongPlayback()
         wakeWordEngine.destroy()
         voiceEngine.destroy()
         app.audioTtsEngine.stopSpeaking()

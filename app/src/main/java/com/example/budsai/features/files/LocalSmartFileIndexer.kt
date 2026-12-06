@@ -18,7 +18,10 @@ enum class LocalFileCategory(val label: String) {
     PDF("PDF"),
     DOC("Document"),
     AUDIO("Audio"),
+    VIDEO("Video"),
     IMAGE("Image"),
+    APK("APK"),
+    ARCHIVE("Archive"),
     OTHER("File")
 }
 
@@ -96,6 +99,30 @@ class LocalSmartFileIndexer(context: Context) {
         )
     }
 
+    suspend fun findBestLocalSongs(
+        query: String,
+        studyFolderUris: Set<String> = emptySet(),
+        limit: Int = 3
+    ): List<RankedLocalFileMatch> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val files = if (cachedFiles.isEmpty() || (now - lastIndexedAtMs) > CACHE_TTL_MS) {
+            rebuildIndex(emptyList(), studyFolderUris).also {
+                cachedFiles = it
+                lastIndexedAtMs = now
+            }
+        } else {
+            cachedFiles
+        }
+        val audioOnly = files.filter { it.category == LocalFileCategory.AUDIO }
+        rankMatches(
+            query = query,
+            files = audioOnly,
+            fileTypeHint = "AUDIO",
+            qualityModifiers = emptyList(),
+            limit = limit
+        )
+    }
+
     suspend fun refreshIndexNow(
         roomPdfs: List<PdfDocumentEntity> = emptyList(),
         studyFolderUris: Set<String> = emptySet()
@@ -139,8 +166,11 @@ class LocalSmartFileIndexer(context: Context) {
             }
         }
 
-        // 3. Android MediaStore (Play-safe scoped query)
+        // 3. Android MediaStore (Play-safe scoped queries: Files + Audio + Video + Images)
         queryMediaStoreFiles(results)
+        queryTypedMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, LocalFileCategory.AUDIO, "Music", results)
+        queryTypedMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, LocalFileCategory.VIDEO, "Videos", results)
+        queryTypedMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, LocalFileCategory.IMAGE, "Pictures", results)
 
         // 4. Direct common folders ONLY when optional full storage access is active (e.g. via Shizuku)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
@@ -242,11 +272,73 @@ class LocalSmartFileIndexer(context: Context) {
         }
     }
 
+    private fun queryTypedMediaStore(
+        collection: Uri,
+        defaultCategory: LocalFileCategory,
+        defaultFolder: String,
+        out: MutableMap<String, IndexedLocalFile>
+    ) {
+        if (out.size >= MAX_CACHED_FILES) return
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.MediaColumns.RELATIVE_PATH
+            } else {
+                MediaStore.MediaColumns.DISPLAY_NAME
+            }
+        )
+        val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        runCatching {
+            appContext.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val pathIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                } else -1
+
+                var perTypeCount = 0
+                while (cursor.moveToNext() && out.size < MAX_CACHED_FILES && perTypeCount < 220) {
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty().trim() else ""
+                    if (name.isEmpty()) continue
+                    val id = if (idIdx >= 0) cursor.getLong(idIdx) else continue
+                    val uriStr = Uri.withAppendedPath(collection, id.toString()).toString()
+                    if (uriStr in out) continue
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    val rawPath = if (pathIdx >= 0) cursor.getString(pathIdx).orEmpty().trim('/') else ""
+                    val folder = rawPath.substringAfterLast('/').ifBlank { defaultFolder }
+                    val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                    val modifiedMs = if (modIdx >= 0) cursor.getLong(modIdx) * 1000L else 0L
+
+                    out[uriStr] = IndexedLocalFile(
+                        uriString = uriStr,
+                        displayName = name,
+                        normalizedName = name.lowercase(),
+                        extension = ext,
+                        parentFolder = folder,
+                        sizeBytes = size,
+                        lastModifiedMs = modifiedMs,
+                        category = if (ext in SUPPORTED_EXTENSIONS) categoryForExtension(ext) else defaultCategory,
+                        source = "MEDIA_STORE"
+                    )
+                    perTypeCount++
+                }
+            }
+        }
+    }
+
     private fun scanDirectKnownFolders(out: MutableMap<String, IndexedLocalFile>) {
         val extRoot = Environment.getExternalStorageDirectory() ?: return
         val folders = listOf(
             File(extRoot, "Download") to "Downloads",
             File(extRoot, "Documents") to "Documents",
+            File(extRoot, "Music") to "Music",
+            File(extRoot, "Movies") to "Movies",
+            File(extRoot, "Pictures") to "Pictures",
             File(extRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents") to "WhatsApp Documents",
             File(extRoot, "WhatsApp/Media/WhatsApp Documents") to "WhatsApp Documents",
             File(extRoot, "Telegram/Telegram Documents") to "Telegram Documents"
@@ -296,9 +388,12 @@ class LocalSmartFileIndexer(context: Context) {
         val mime = when (file.extension) {
             "pdf" -> "application/pdf"
             "docx", "doc" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            "txt" -> "text/plain"
-            "mp3", "m4a", "wav" -> "audio/*"
-            "jpg", "jpeg", "png", "webp" -> "image/*"
+            "txt", "md" -> "text/plain"
+            "mp3", "m4a", "wav", "aac", "ogg", "flac" -> "audio/*"
+            "mp4", "mkv", "webm", "avi", "mov" -> "video/*"
+            "jpg", "jpeg", "png", "webp", "heic" -> "image/*"
+            "apk" -> "application/vnd.android.package-archive"
+            "zip", "rar", "7z" -> "application/zip"
             else -> "*/*"
         }
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -313,18 +408,25 @@ class LocalSmartFileIndexer(context: Context) {
 
     companion object {
         private const val CACHE_TTL_MS = 90_000L
-        private const val MAX_CACHED_FILES = 800
+        private const val MAX_CACHED_FILES = 900
         const val MIN_FUZZY_THRESHOLD = 0.60f
 
         private val SUPPORTED_EXTENSIONS = setOf(
-            "pdf", "docx", "doc", "txt", "mp3", "m4a", "wav", "jpg", "jpeg", "png"
+            "pdf", "docx", "doc", "txt", "md",
+            "mp3", "m4a", "wav", "aac", "ogg", "flac",
+            "mp4", "mkv", "webm", "avi", "mov",
+            "jpg", "jpeg", "png", "webp", "heic",
+            "apk", "zip", "rar", "7z"
         )
 
         fun categoryForExtension(ext: String): LocalFileCategory = when (ext.lowercase()) {
             "pdf" -> LocalFileCategory.PDF
-            "docx", "doc", "txt" -> LocalFileCategory.DOC
-            "mp3", "m4a", "wav" -> LocalFileCategory.AUDIO
-            "jpg", "jpeg", "png" -> LocalFileCategory.IMAGE
+            "docx", "doc", "txt", "md" -> LocalFileCategory.DOC
+            "mp3", "m4a", "wav", "aac", "ogg", "flac" -> LocalFileCategory.AUDIO
+            "mp4", "mkv", "webm", "avi", "mov" -> LocalFileCategory.VIDEO
+            "jpg", "jpeg", "png", "webp", "heic" -> LocalFileCategory.IMAGE
+            "apk" -> LocalFileCategory.APK
+            "zip", "rar", "7z" -> LocalFileCategory.ARCHIVE
             else -> LocalFileCategory.OTHER
         }
 
@@ -394,9 +496,12 @@ class LocalSmartFileIndexer(context: Context) {
                 // Extension / file-type hint bonus
                 val extensionMatches = when (hintUpper) {
                     "PDF" -> file.extension == "pdf"
-                    "DOC" -> file.extension in setOf("pdf", "docx", "doc", "txt")
+                    "DOC" -> file.extension in setOf("pdf", "docx", "doc", "txt", "md")
                     "AUDIO" -> file.category == LocalFileCategory.AUDIO
+                    "VIDEO" -> file.category == LocalFileCategory.VIDEO
                     "IMAGE" -> file.category == LocalFileCategory.IMAGE
+                    "APK" -> file.category == LocalFileCategory.APK
+                    "ARCHIVE", "ZIP" -> file.category == LocalFileCategory.ARCHIVE
                     else -> file.extension == "pdf"
                 }
                 if (extensionMatches) {

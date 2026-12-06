@@ -241,13 +241,50 @@ class BluetoothAudioManager(context: Context) {
 
     /**
      * Releases Bluetooth SCO / HFP communication routing, restores [AudioManager.MODE_NORMAL],
-     * and pauses ~350ms so paired Bluetooth earbuds cleanly switch back to hi-fi A2DP stereo
-     * mode before launching NewPipe, YouTube, or other media players.
+     * and awaits [AudioManager.OnCommunicationDeviceChangedListener] on Android 12+ (with a tight
+     * 250ms max fallback) so earbuds switch back to hi-fi A2DP stereo as fast as the HAL allows.
      */
-    suspend fun prepareCleanA2dpPlaybackHandoff(settleDelayMs: Long = 350L) {
+    suspend fun prepareCleanA2dpPlaybackHandoff(maxWaitMs: Long = 250L) {
+        val wasScoLive = _state.value.isScoActive || scoRequested
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && wasScoLive) {
+            val settled = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
+                if (device == null || !isBluetoothMicType(device.type)) {
+                    settled.complete(Unit)
+                }
+            }
+            val registered = runCatching {
+                audioManager.addOnCommunicationDeviceChangedListener(appContext.mainExecutor, listener)
+                true
+            }.getOrDefault(false)
+
+            releaseBluetoothMicRouting()
+
+            try {
+                if (registered) {
+                    val commNow = runCatching { audioManager.communicationDevice }.getOrNull()
+                    if (commNow == null || !isBluetoothMicType(commNow.type)) {
+                        // Already cleared synchronously; give minimal 45ms DSP settle
+                        kotlinx.coroutines.delay(45L)
+                    } else {
+                        kotlinx.coroutines.withTimeoutOrNull(maxWaitMs.coerceIn(60L, 350L)) {
+                            settled.await()
+                        }
+                    }
+                } else if (maxWaitMs > 0L) {
+                    kotlinx.coroutines.delay(maxWaitMs.coerceAtMost(250L))
+                }
+            } finally {
+                if (registered) {
+                    runCatching { audioManager.removeOnCommunicationDeviceChangedListener(listener) }
+                }
+            }
+            return
+        }
+
         releaseBluetoothMicRouting()
-        if (settleDelayMs > 0L) {
-            kotlinx.coroutines.delay(settleDelayMs)
+        if (wasScoLive && maxWaitMs > 0L) {
+            kotlinx.coroutines.delay(maxWaitMs.coerceAtMost(250L))
         }
     }
 

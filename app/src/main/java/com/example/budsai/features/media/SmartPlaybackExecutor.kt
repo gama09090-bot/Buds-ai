@@ -2,6 +2,8 @@ package com.example.budsai.features.media
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.PowerManager
 import com.example.budsai.core.bluetooth.BluetoothAudioManager
@@ -9,6 +11,7 @@ import com.example.budsai.core.system.ShizukuCommandRunner
 import com.example.budsai.data.preferences.PreferredVideoPlayer
 import com.example.budsai.features.applications.AppLauncherEngine
 import com.example.budsai.features.applications.InstalledAppInfo
+import com.example.budsai.features.files.IndexedLocalFile
 
 data class VideoPlayerRouteDecision(
     val targetPackage: String?,
@@ -31,6 +34,15 @@ class SmartPlaybackExecutor(
     private val appLauncherEngine: AppLauncherEngine
 ) {
     private val appContext = context.applicationContext
+    private var localMediaPlayer: MediaPlayer? = null
+
+    fun stopLocalSongPlayback() {
+        runCatching {
+            localMediaPlayer?.stop()
+            localMediaPlayer?.release()
+        }
+        localMediaPlayer = null
+    }
 
     fun findInstalledNewPipePackage(): String? {
         return NEWPIPE_PACKAGES.firstOrNull { isPackageInstalled(it) }
@@ -111,6 +123,58 @@ class SmartPlaybackExecutor(
         return appLauncherEngine.launchPackage(app)
     }
 
+    suspend fun executeConfirmedLocalSongPlayback(
+        song: IndexedLocalFile,
+        onStopMicAndVad: () -> Unit
+    ): ActionOutcome {
+        return executeOrderedPlaybackPipeline(
+            stopMicAndVad = onStopMicAndVad,
+            handoffScoToA2dp = { bluetoothAudioManager.prepareCleanA2dpPlaybackHandoff(A2DP_SETTLE_DELAY_MS) },
+            launchAction = {
+                // 1. Try default system music player via ACTION_VIEW audio/*
+                val audioIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(Uri.parse(song.uriString), "audio/*")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val externalOk = runCatching {
+                    appContext.startActivity(audioIntent)
+                    true
+                }.getOrDefault(false)
+                if (externalOk) {
+                    return@executeOrderedPlaybackPipeline ActionOutcome(
+                        success = true,
+                        message = "Playing local song \"${song.displayName}\" (${song.parentFolder})."
+                    )
+                }
+
+                // 2. Built-in lightweight MediaPlayer fallback (zero extra RAM libraries)
+                stopLocalSongPlayback()
+                val internalOk = runCatching {
+                    val mp = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        )
+                        setDataSource(appContext, Uri.parse(song.uriString))
+                        setOnCompletionListener { stopLocalSongPlayback() }
+                        prepare()
+                        start()
+                    }
+                    localMediaPlayer = mp
+                    true
+                }.getOrDefault(false)
+
+                if (internalOk) {
+                    ActionOutcome(true, "Playing \"${song.displayName}\" in BUDS AI local player.")
+                } else {
+                    ActionOutcome(false, "Could not play local audio file \"${song.displayName}\".")
+                }
+            }
+        )
+    }
+
     private fun launchVideoViaStandardIntent(
         video: YouTubeVideoCandidate,
         decision: VideoPlayerRouteDecision,
@@ -168,7 +232,7 @@ class SmartPlaybackExecutor(
     }.getOrDefault(false)
 
     companion object {
-        const val A2DP_SETTLE_DELAY_MS = 350L
+        const val A2DP_SETTLE_DELAY_MS = 250L
         const val YOUTUBE_PACKAGE = "com.google.android.youtube"
         val NEWPIPE_PACKAGES = listOf("org.schabi.newpipe", "org.schabi.newpipe.debug")
 

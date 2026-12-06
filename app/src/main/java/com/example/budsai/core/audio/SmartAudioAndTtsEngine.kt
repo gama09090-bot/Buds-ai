@@ -37,7 +37,7 @@ class SmartAudioAndTtsEngine(
     private var tts: TextToSpeech? = null
     private var currentFocusRequest: AudioFocusRequest? = null
     private var onUtteranceCompleted: (() -> Unit)? = null
-    private var speechRate: Float = 1.0f
+    private var speechRate: Float = 1.08f
     private var volumeLevel: Float = 0.9f
 
     private val _state = MutableStateFlow(TtsState())

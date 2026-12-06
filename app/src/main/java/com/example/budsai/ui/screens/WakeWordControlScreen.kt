@@ -58,11 +58,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.budsai.core.audio.MicAudioSourceOption
+import com.example.budsai.core.audio.SoftVoicePreset
 import com.example.budsai.core.bluetooth.BluetoothAudioState
 import com.example.budsai.core.permissions.PermissionSnapshot
 import com.example.budsai.core.system.DevicePowerState
 import com.example.budsai.core.system.ShizukuPowerState
 import com.example.budsai.core.system.ShizukuState
+import com.example.budsai.core.voice.SpeechRecognitionState
 import com.example.budsai.core.voice.WakeEngineCapability
 import com.example.budsai.core.voice.WakeEnginePhase
 import com.example.budsai.core.voice.WakeWordEngineState
@@ -72,9 +75,11 @@ import com.example.budsai.data.preferences.PreferredVideoPlayer
 import com.example.budsai.data.preferences.UserSettings
 import com.example.budsai.data.preferences.VoiceLanguageMode
 import com.example.budsai.data.preferences.WakeWordSettings
+import com.example.budsai.services.AccessibilityAgentState
 import com.example.budsai.services.AssistantIntegrationState
 import com.example.budsai.services.MicrophoneRecordingState
 import com.example.budsai.services.MicrophoneServiceSnapshot
+import com.example.budsai.ui.components.AgentCapabilitiesHubCard
 import com.example.budsai.ui.components.GlassSurfaceCard
 import com.example.budsai.ui.components.LimitationBanner
 import com.example.budsai.ui.components.ShizukuPowerModeCard
@@ -135,7 +140,19 @@ fun WakeWordControlScreen(
     onToggleKeepNewPipeAlive: (Boolean) -> Unit = {},
     onToggleShizukuFullPdfStorage: (Boolean) -> Unit = {},
     onToggleShizukuAutoAllowNotifListener: (Boolean) -> Unit = {},
-    onToggleWakeScreenOfficialYouTube: (Boolean) -> Unit = {}
+    onToggleWakeScreenOfficialYouTube: (Boolean) -> Unit = {},
+    speechState: SpeechRecognitionState = SpeechRecognitionState(),
+    accessibilityAgentState: AccessibilityAgentState = AccessibilityAgentState(),
+    indexedAppsCount: Int = 0,
+    indexedFilesCount: Int = 0,
+    lastResponseLatencyMs: Long = 0L,
+    onToggleSoftVoiceBoost: (Boolean) -> Unit = {},
+    onSelectSoftVoicePreset: (SoftVoicePreset) -> Unit = {},
+    onSoftVoiceGainChange: (Float) -> Unit = {},
+    onSelectMicAudioSource: (MicAudioSourceOption) -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onRefreshAppIndex: () -> Unit = {},
+    onToggleQuickExecuteSafeControls: (Boolean) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var phraseInput by rememberSaveable(wakeSettings.wakePhrase) { mutableStateOf(wakeSettings.wakePhrase) }
@@ -373,6 +390,27 @@ fun WakeWordControlScreen(
                     LimitationBanner(text = note)
                 }
             }
+        }
+
+        // 1B. Ultra-Low Latency, Soft-Voice / Whisper Boost & Universal Agent Hub
+        item {
+            AgentCapabilitiesHubCard(
+                userSettings = userSettings,
+                speechState = speechState,
+                wakeState = wakeState,
+                accessibilityState = accessibilityAgentState,
+                shizukuPowerState = shizukuPowerState,
+                indexedAppsCount = indexedAppsCount,
+                indexedFilesCount = indexedFilesCount,
+                lastResponseLatencyMs = lastResponseLatencyMs,
+                onToggleSoftVoiceBoost = onToggleSoftVoiceBoost,
+                onSelectSoftVoicePreset = onSelectSoftVoicePreset,
+                onSoftVoiceGainChange = onSoftVoiceGainChange,
+                onSelectMicAudioSource = onSelectMicAudioSource,
+                onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                onRefreshAppIndex = onRefreshAppIndex,
+                onToggleQuickExecuteSafeControls = onToggleQuickExecuteSafeControls
+            )
         }
 
         // 2. System Power & Always-Ready Hub (Default Assistant, Battery Exempt, Boot Auto-Start, Shizuku)

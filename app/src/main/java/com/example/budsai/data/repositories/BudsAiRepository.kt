@@ -10,6 +10,8 @@ import com.example.budsai.data.preferences.AppThemeMode
 import com.example.budsai.data.preferences.BudsAiPreferences
 import com.example.budsai.data.preferences.MicrophoneSourcePreference
 import com.example.budsai.data.preferences.PreferredVideoPlayer
+import com.example.budsai.core.audio.MicAudioSourceOption
+import com.example.budsai.core.audio.SoftVoicePreset
 import com.example.budsai.data.preferences.UserSettings
 import com.example.budsai.data.preferences.VoiceLanguageMode
 import kotlinx.coroutines.flow.Flow
@@ -184,4 +186,9 @@ class BudsAiRepository(
         preferences.setWakeScreenForOfficialYouTube(enabled)
     suspend fun addStudyFolderUri(uri: String) = preferences.addStudyFolderUri(uri)
     suspend fun removeStudyFolderUri(uri: String) = preferences.removeStudyFolderUri(uri)
+    suspend fun setSoftVoiceBoostEnabled(enabled: Boolean) = preferences.setSoftVoiceBoostEnabled(enabled)
+    suspend fun setSoftVoiceGain(gain: Float) = preferences.setSoftVoiceGain(gain)
+    suspend fun setSoftVoicePreset(preset: SoftVoicePreset) = preferences.setSoftVoicePreset(preset)
+    suspend fun setMicAudioSource(option: MicAudioSourceOption) = preferences.setMicAudioSource(option)
+    suspend fun setQuickExecuteSafeControls(enabled: Boolean) = preferences.setQuickExecuteSafeControls(enabled)
 }

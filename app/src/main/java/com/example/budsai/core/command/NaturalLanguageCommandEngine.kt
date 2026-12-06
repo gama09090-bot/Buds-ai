@@ -338,8 +338,15 @@ class NaturalLanguageCommandEngine {
         // 4b. Session quick replay / reopen ("Wahi PDF dobara kholo", "Last song phir se chalao")
         parseReplayCommand(normalized, raw, speechConfidence)?.let { return it }
 
-        // 5. PDF Smart Reader & Local File Manager commands (ordered before generic APP_OPEN)
+        // 4c. In-App UI Automation Agent commands (Click, Type, Scroll, Back, Home, Recents, Notifications, Screenshot, Read Screen, Guided WhatsApp Send)
+        parseAccessibilityAgentCommand(normalized, raw, speechConfidence)?.let { return it }
+
+        // 4d. Hardware & System Settings Controller commands (Torch, Brightness, Volume %, Mute, Wi-Fi, Mobile Data, Bluetooth ON/OFF, Dark Mode, DND, Auto-Rotate, Specific Settings Pages)
+        parseDeviceSettingsCommand(normalized, raw, speechConfidence)?.let { return it }
+
+        // 5. PDF Smart Reader, Local Song & Local File Manager commands (ordered before generic APP_OPEN)
         parsePdfCommand(normalized, raw, speechConfidence)?.let { return it }
+        parseLocalSongCommand(normalized, raw, speechConfidence)?.let { return it }
         parseLocalFileCommand(normalized, raw, speechConfidence)?.let { return it }
 
         // 6. Volume controls
@@ -357,7 +364,7 @@ class NaturalLanguageCommandEngine {
                 normalized,
                 listOf(
                     "volume down", "volume kam", "awaz kam", "awaaz kam", "sound kam",
-                    "volume decrease", "decrease volume", "lower volume", "आवाज कम", "वॉल्यूम कम", "mute"
+                    "volume decrease", "decrease volume", "lower volume", "आवाज कम", "वॉल्यूम कम"
                 )
             )
         ) {
@@ -366,6 +373,9 @@ class NaturalLanguageCommandEngine {
 
         // 7. YouTube video/song search (before generic media play so "YouTube pe lo-fi music chalao" routes to YouTube)
         parseYouTubeCommand(normalized, raw, speechConfidence)?.let { return it }
+
+        // 7b. App-scoped Deep-Link search ("Chrome mein weather search karo", "Maps mein Jaipur dikhao")
+        parseAppDeepLinkCommand(normalized, raw, speechConfidence)?.let { return it }
 
         // 8. Media controls
         parseMediaCommand(normalized, raw, speechConfidence)?.let { return it }
@@ -539,12 +549,48 @@ class NaturalLanguageCommandEngine {
         return null
     }
 
+    private fun parseLocalSongCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {
+        if (normalized.contains("youtube") || normalized.contains("यूट्यूब") || normalized.contains("newpipe")) {
+            return null
+        }
+        val hasLocalScope = matchesAny(
+            normalized,
+            listOf("phone mein", "phone me", "local song", "local music", "offline song", "mere phone", "storage mein", "storage me")
+        )
+        val hasPlayVerb = matchesAny(
+            normalized,
+            listOf("bajao", "bajaao", "chalao", "chalaye", "play", "sunao")
+        )
+        if (!hasLocalScope || !hasPlayVerb) return null
+
+        val (coreQuery, modifiers) = FuzzyPhoneticMatcher.stripConversationalFillersAndExtractModifiers(
+            normalizedInput = normalized,
+            extraStopTokens = listOf(
+                "phone", "local", "offline", "storage", "song", "gana", "gaana", "music", "mp3", "audio",
+                "bajao", "bajaao", "chalao", "play", "sunao", "mein", "me", "mere", "mera", "meri", "karo"
+            )
+        )
+        if (coreQuery.isEmpty()) return null
+
+        return ParsedCommand(
+            category = CommandCategory.LOCAL_SONG_PLAY,
+            rawText = raw,
+            target = coreQuery,
+            confidence = confidenceScore(0.94f, speechConfidence),
+            qualityModifiers = modifiers,
+            fileTypeHint = "AUDIO"
+        )
+    }
+
     private fun parseLocalFileCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {
         val fileTypeHint = when {
             normalized.contains("pdf") || normalized.contains("पीडीएफ") -> "PDF"
             matchesAny(normalized, listOf("notes", "document", "docx", "doc ", "txt", "assignment", "chapter", "syllabus")) -> "DOC"
             matchesAny(normalized, listOf("mp3", "audio file", "recording")) -> "AUDIO"
-            matchesAny(normalized, listOf("photo", "image", "jpg", "png", "screenshot")) -> "IMAGE"
+            matchesAny(normalized, listOf("mp4", "video file", "mkv", "local video")) -> "VIDEO"
+            matchesAny(normalized, listOf("photo", "image", "jpg", "png", "picture", "pic ")) -> "IMAGE"
+            matchesAny(normalized, listOf("apk", "installer")) -> "APK"
+            matchesAny(normalized, listOf("zip", "rar", "archive")) -> "ARCHIVE"
             matchesAny(normalized, listOf("file manager", "file ", "files ")) -> "ANY"
             else -> ""
         }
@@ -559,8 +605,9 @@ class NaturalLanguageCommandEngine {
         val (coreQuery, modifiers) = FuzzyPhoneticMatcher.stripConversationalFillersAndExtractModifiers(
             normalizedInput = normalized,
             extraStopTokens = listOf(
-                "file", "files", "document", "doc", "docx", "txt", "mp3", "audio",
-                "photo", "image", "jpg", "png", "meri", "mera", "mere", "my",
+                "file", "files", "document", "doc", "docx", "txt", "mp3", "mp4", "audio", "video",
+                "photo", "image", "jpg", "png", "picture", "pic", "apk", "zip", "rar", "archive",
+                "meri", "mera", "mere", "my", "local",
                 "karo", "find", "dhoondo", "search", "play", "the", "mein", "me", "ka", "ki", "ke"
             )
         )
@@ -574,6 +621,292 @@ class NaturalLanguageCommandEngine {
             qualityModifiers = modifiers,
             fileTypeHint = fileTypeHint
         )
+    }
+
+    private fun parseAccessibilityAgentCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {
+        // 1. Guided WhatsApp send ("WhatsApp mein Rahul ko Hello bhejo")
+        val waPattern = Regex(
+            """^(?:whatsapp|wa|whats app)\s+(?:mein|me|par|pe|in)\s+([a-zA-Z0-9\u0900-\u097F ]+?)\s+(?:ko|to)\s+(.+?)\s+(?:bhejo|send|send karo|message bhejo)$"""
+        )
+        waPattern.find(normalized)?.let { m ->
+            val contact = m.groupValues[1].trim()
+            val body = m.groupValues[2].trim()
+            if (contact.isNotEmpty() && body.isNotEmpty()) {
+                return ParsedCommand(
+                    category = CommandCategory.WHATSAPP_GUIDED_SEND,
+                    rawText = raw,
+                    target = contact,
+                    secondaryPayload = body,
+                    confidence = confidenceScore(0.95f, speechConfidence),
+                    requiresConfirmation = true
+                )
+            }
+        }
+
+        // 2. Global navigation & scroll
+        if (matchesAny(normalized, listOf("neeche scroll", "niche scroll", "scroll down", "नीचे स्क्रॉल"))) {
+            return ParsedCommand(CommandCategory.UI_SCROLL_DOWN, raw, confidence = confidenceScore(0.96f, speechConfidence))
+        }
+        if (matchesAny(normalized, listOf("upar scroll", "scroll up", "ऊपर स्क्रॉल"))) {
+            return ParsedCommand(CommandCategory.UI_SCROLL_UP, raw, confidence = confidenceScore(0.96f, speechConfidence))
+        }
+        if (matchesAny(normalized, listOf("back jao", "go back", "peeche jao", "piche jao", "पीछे जाओ"))) {
+            return ParsedCommand(CommandCategory.UI_BACK, raw, confidence = confidenceScore(0.96f, speechConfidence))
+        }
+        if (matchesAny(normalized, listOf("home jao", "go home", "home screen", "होम जाओ"))) {
+            return ParsedCommand(CommandCategory.UI_HOME, raw, confidence = confidenceScore(0.96f, speechConfidence))
+        }
+        if (matchesAny(normalized, listOf("recent apps", "recents kholo", "recent kholo", "रीसेंट ऐप्स"))) {
+            return ParsedCommand(CommandCategory.UI_RECENTS, raw, confidence = confidenceScore(0.95f, speechConfidence))
+        }
+        if (matchesAny(normalized, listOf("notification panel", "notification shade", "notifications niche"))) {
+            return ParsedCommand(CommandCategory.UI_NOTIFICATIONS, raw, confidence = confidenceScore(0.95f, speechConfidence))
+        }
+        if (matchesAny(normalized, listOf("screenshot lo", "take screenshot", "screen shot lo", "स्क्रीनशॉट लो"))) {
+            return ParsedCommand(CommandCategory.UI_SCREENSHOT, raw, confidence = confidenceScore(0.96f, speechConfidence))
+        }
+        if (matchesAny(
+                normalized,
+                listOf("screen par kya likha hai", "screen padho", "read screen", "screen read karo", "स्क्रीन पढ़ो")
+            )
+        ) {
+            return ParsedCommand(CommandCategory.UI_READ_SCREEN, raw, confidence = confidenceScore(0.95f, speechConfidence))
+        }
+
+        // 3. Smart Click by Text/Label ("<label> par click karo", "tap <label>", "click <label>")
+        val clickSuffix = Regex("""^(.+?)\s+(?:par|pe|ko|button)?\s*(?:click karo|click|tap karo|dabao)$""")
+        clickSuffix.find(normalized)?.let { m ->
+            val label = m.groupValues[1].trim()
+            if (label.isNotEmpty() && label != "par" && label != "pe") {
+                return ParsedCommand(
+                    category = CommandCategory.UI_CLICK,
+                    rawText = raw,
+                    target = label,
+                    confidence = confidenceScore(0.94f, speechConfidence)
+                )
+            }
+        }
+        val clickPrefix = Regex("""^(?:tap|click)\s+(?:on\s+)?(.+)$""")
+        clickPrefix.find(normalized)?.let { m ->
+            val label = m.groupValues[1].trim()
+            if (label.isNotEmpty()) {
+                return ParsedCommand(
+                    category = CommandCategory.UI_CLICK,
+                    rawText = raw,
+                    target = label,
+                    confidence = confidenceScore(0.94f, speechConfidence)
+                )
+            }
+        }
+
+        // 4. Smart Type & Search ("Search mein <query> likho", "Type <text>")
+        val searchTypePattern = Regex("""^(?:search\s+(?:mein|me|box\s+mein|box\s+me)\s+)(.+?)\s+(?:likho|type karo|likh do)$""")
+        searchTypePattern.find(normalized)?.let { m ->
+            val text = m.groupValues[1].trim()
+            if (text.isNotEmpty()) {
+                return ParsedCommand(
+                    category = CommandCategory.UI_TYPE,
+                    rawText = raw,
+                    target = text,
+                    secondaryPayload = "SUBMIT_SEARCH",
+                    confidence = confidenceScore(0.94f, speechConfidence)
+                )
+            }
+        }
+        val typePrefix = Regex("""^(?:type|likho)\s+(.+)$""")
+        typePrefix.find(normalized)?.let { m ->
+            val text = m.groupValues[1].trim()
+            if (text.isNotEmpty() && !text.equals("karo", ignoreCase = true)) {
+                return ParsedCommand(
+                    category = CommandCategory.UI_TYPE,
+                    rawText = raw,
+                    target = text,
+                    confidence = confidenceScore(0.93f, speechConfidence)
+                )
+            }
+        }
+
+        return null
+    }
+
+    private fun parseDeviceSettingsCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {
+        // 1. Torch / Flashlight
+        if (matchesAny(normalized, listOf("torch", "flashlight", "flash light", "टॉर्च"))) {
+            val turnOff = matchesAny(normalized, listOf("band", "off", "bujhao", "बंद"))
+            return ParsedCommand(
+                category = if (turnOff) CommandCategory.TORCH_OFF else CommandCategory.TORCH_ON,
+                rawText = raw,
+                confidence = confidenceScore(0.97f, speechConfidence)
+            )
+        }
+
+        // 2. Mute / Unmute
+        if (matchesAny(normalized, listOf("unmute", "mute hatao", "mute off"))) {
+            return ParsedCommand(
+                category = CommandCategory.VOLUME_MUTE,
+                rawText = raw,
+                target = "OFF",
+                confidence = confidenceScore(0.96f, speechConfidence)
+            )
+        }
+        if (matchesAny(normalized, listOf("mute karo", "sound mute", "awaz band karo", "awaaz band karo")) || normalized == "mute") {
+            return ParsedCommand(
+                category = CommandCategory.VOLUME_MUTE,
+                rawText = raw,
+                target = "ON",
+                confidence = confidenceScore(0.96f, speechConfidence)
+            )
+        }
+
+        // 3. Exact Volume Percentage ("volume 70% karo", "volume 50 set karo")
+        if (normalized.contains("volume") || normalized.contains("awaz") || normalized.contains("awaaz")) {
+            val pctMatch = Regex("""(\d{1,3})\s*(?:%|percent|pratishat)?""").find(normalized)
+            if (pctMatch != null) {
+                val pct = pctMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 100)
+                if (pct != null) {
+                    return ParsedCommand(
+                        category = CommandCategory.VOLUME_SET,
+                        rawText = raw,
+                        target = pct.toString(),
+                        confidence = confidenceScore(0.96f, speechConfidence)
+                    )
+                }
+            }
+        }
+
+        // 4. Brightness ("brightness full karo", "brightness kam karo", "brightness 40% karo")
+        if (normalized.contains("brightness") || normalized.contains("रोशनी") || normalized.contains("ब्राइटनेस")) {
+            val pct = when {
+                matchesAny(normalized, listOf("full", "max", "maximum", "100", "jyada", "badhao")) -> 100
+                matchesAny(normalized, listOf("half", "medium", "aadha", "50")) -> 50
+                matchesAny(normalized, listOf("low", "min", "kam", "minimum")) -> 20
+                else -> Regex("""(\d{1,3})""").find(normalized)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(5, 100)
+            }
+            if (pct != null) {
+                return ParsedCommand(
+                    category = CommandCategory.BRIGHTNESS_SET,
+                    rawText = raw,
+                    target = pct.toString(),
+                    confidence = confidenceScore(0.96f, speechConfidence)
+                )
+            }
+        }
+
+        // 5. Wi-Fi ON/OFF
+        if (matchesAny(normalized, listOf("wifi", "wi-fi", "wi fi", "वाईफाई")) &&
+            matchesAny(normalized, listOf("on", "off", "enable", "disable", "chalu", "band", "चालू", "बंद"))
+        ) {
+            val enable = !matchesAny(normalized, listOf("off", "disable", "band", "बंद"))
+            return ParsedCommand(
+                category = CommandCategory.WIFI_TOGGLE,
+                rawText = raw,
+                target = if (enable) "ON" else "OFF",
+                confidence = confidenceScore(0.96f, speechConfidence)
+            )
+        }
+
+        // 6. Mobile Data ON/OFF
+        if (matchesAny(normalized, listOf("mobile data", "internet data", "cellular data", "data on", "data off", "data band", "data chalu")) &&
+            matchesAny(normalized, listOf("on", "off", "enable", "disable", "chalu", "band", "चालू", "बंद"))
+        ) {
+            val enable = !matchesAny(normalized, listOf("off", "disable", "band", "बंद"))
+            return ParsedCommand(
+                category = CommandCategory.MOBILE_DATA_TOGGLE,
+                rawText = raw,
+                target = if (enable) "ON" else "OFF",
+                confidence = confidenceScore(0.96f, speechConfidence),
+                requiresConfirmation = true
+            )
+        }
+
+        // 7. Bluetooth ON/OFF (after bluetooth status)
+        if ((normalized.contains("bluetooth") || normalized.contains("ब्लूटूथ")) &&
+            matchesAny(normalized, listOf("on", "off", "enable", "disable", "chalu", "band", "चालू", "बंद"))
+        ) {
+            val enable = !matchesAny(normalized, listOf("off", "disable", "band", "बंद"))
+            return ParsedCommand(
+                category = CommandCategory.BLUETOOTH_TOGGLE,
+                rawText = raw,
+                target = if (enable) "ON" else "OFF",
+                confidence = confidenceScore(0.95f, speechConfidence)
+            )
+        }
+
+        // 8. Dark Mode ON/OFF
+        if (matchesAny(normalized, listOf("dark mode", "night mode", "light mode", "डार्क मोड"))) {
+            val enableDark = if (normalized.contains("light mode")) {
+                false
+            } else {
+                !matchesAny(normalized, listOf("off", "disable", "band", "hatao"))
+            }
+            return ParsedCommand(
+                category = CommandCategory.DARK_MODE_TOGGLE,
+                rawText = raw,
+                target = if (enableDark) "ON" else "OFF",
+                confidence = confidenceScore(0.95f, speechConfidence)
+            )
+        }
+
+        // 9. Do Not Disturb ON/OFF
+        if (matchesAny(normalized, listOf("do not disturb", "dnd", "disturb mode"))) {
+            val enable = !matchesAny(normalized, listOf("off", "disable", "band", "hatao"))
+            return ParsedCommand(
+                category = CommandCategory.DND_TOGGLE,
+                rawText = raw,
+                target = if (enable) "ON" else "OFF",
+                confidence = confidenceScore(0.95f, speechConfidence),
+                requiresConfirmation = true
+            )
+        }
+
+        // 10. Auto-Rotate ON/OFF
+        if (matchesAny(normalized, listOf("auto rotate", "auto-rotate", "screen rotate", "rotation"))) {
+            val enable = !matchesAny(normalized, listOf("off", "disable", "band", "lock"))
+            return ParsedCommand(
+                category = CommandCategory.AUTO_ROTATE_TOGGLE,
+                rawText = raw,
+                target = if (enable) "ON" else "OFF",
+                confidence = confidenceScore(0.95f, speechConfidence)
+            )
+        }
+
+        // 11. Open specific Android settings page ("Battery settings kholo", "App permissions kholo", "Storage dikhao")
+        val specificPagePattern = Regex(
+            """^(battery|storage|wifi|wi-fi|bluetooth|display|sound|accessibility|app permissions|permissions|notification|assistant|location)\s*(?:settings|setting)?\s*(?:kholo|open|dikhao|show|karo)?$"""
+        )
+        specificPagePattern.find(normalized)?.let { m ->
+            val page = m.groupValues[1].trim()
+            if (matchesAny(normalized, listOf("settings", "setting", "kholo", "open", "dikhao", "show", "permissions"))) {
+                return ParsedCommand(
+                    category = CommandCategory.OPEN_SETTINGS_PAGE,
+                    rawText = raw,
+                    target = page,
+                    confidence = confidenceScore(0.94f, speechConfidence)
+                )
+            }
+        }
+
+        return null
+    }
+
+    private fun parseAppDeepLinkCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {
+        val deepPattern = Regex(
+            """^(chrome|google chrome|maps|google maps|play store|playstore|spotify)\s+(?:mein|me|par|pe|in|on)\s+(.+?)\s+(?:search karo|search|dikhao|show|kholo|open|chalao|play|find|dhoondo)$"""
+        )
+        deepPattern.find(normalized)?.let { m ->
+            val app = m.groupValues[1].trim()
+            val query = m.groupValues[2].trim()
+            if (app.isNotEmpty() && query.isNotEmpty()) {
+                return ParsedCommand(
+                    category = CommandCategory.APP_DEEP_LINK_SEARCH,
+                    rawText = raw,
+                    target = app,
+                    secondaryPayload = query,
+                    confidence = confidenceScore(0.94f, speechConfidence)
+                )
+            }
+        }
+        return null
     }
 
     private fun parseMediaCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {

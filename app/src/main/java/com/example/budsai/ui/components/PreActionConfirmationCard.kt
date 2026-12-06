@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -23,9 +24,12 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SettingsSuggest
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Visibility
@@ -92,7 +96,11 @@ fun PreActionConfirmationCard(
                         is PendingConfirmationTarget.YouTubeVideo,
                         is PendingConfirmationTarget.YouTubeFallbackSearch -> Icons.Rounded.SmartDisplay
                         is PendingConfirmationTarget.LocalFile -> Icons.Rounded.PictureAsPdf
+                        is PendingConfirmationTarget.LocalSong -> Icons.Rounded.LibraryMusic
                         is PendingConfirmationTarget.AppLaunch -> Icons.Rounded.Apps
+                        is PendingConfirmationTarget.AppDeepLink -> Icons.Rounded.Search
+                        is PendingConfirmationTarget.GuidedMessageSend -> Icons.AutoMirrored.Rounded.Send
+                        is PendingConfirmationTarget.SensitiveSettingChange -> Icons.Rounded.SettingsSuggest
                     }
                     Icon(
                         imageVector = headerIcon,
@@ -109,8 +117,16 @@ fun PreActionConfirmationCard(
                                 "Confirm YouTube Search"
                             is PendingConfirmationTarget.LocalFile ->
                                 "Best Local File (${target.activeIndex + 1}/${target.totalCandidates})"
+                            is PendingConfirmationTarget.LocalSong ->
+                                "Local Song (${target.activeIndex + 1}/${target.totalCandidates})"
                             is PendingConfirmationTarget.AppLaunch ->
                                 "Confirm App Launch (${target.activeIndex + 1}/${target.totalCandidates})"
+                            is PendingConfirmationTarget.AppDeepLink ->
+                                "Confirm ${target.spec.appLabel} Search"
+                            is PendingConfirmationTarget.GuidedMessageSend ->
+                                "Confirm Message Send"
+                            is PendingConfirmationTarget.SensitiveSettingChange ->
+                                "Confirm Sensitive Setting"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         color = cs.primary,
@@ -238,6 +254,89 @@ fun PreActionConfirmationCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                is PendingConfirmationTarget.LocalSong -> {
+                    val match = target.activeSong
+                    val song = match.file
+                    Text(
+                        text = song.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusPill(
+                            label = "${match.matchPercent}% Match",
+                            icon = Icons.Rounded.CheckCircle,
+                            tint = EmeraldPulse
+                        )
+                        StatusPill(
+                            label = song.parentFolder,
+                            icon = Icons.Rounded.FolderOpen,
+                            tint = cs.primary
+                        )
+                        if (song.sizeBytes > 0L) {
+                            StatusPill(
+                                label = LocalSmartFileIndexer.formatFileSize(song.sizeBytes),
+                                icon = Icons.Rounded.LibraryMusic,
+                                tint = cs.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                is PendingConfirmationTarget.AppDeepLink -> {
+                    Text(
+                        text = "${target.spec.appLabel}: \"${target.spec.query}\"",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Confirm to open ${target.spec.appLabel} directly with your query.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+
+                is PendingConfirmationTarget.GuidedMessageSend -> {
+                    Text(
+                        text = "To ${target.contactName} (${target.appName})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "\"${target.messageBody}\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.primary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                is PendingConfirmationTarget.SensitiveSettingChange -> {
+                    Text(
+                        text = target.settingLabel,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Sensitive device control — confirm before applying.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberNotice
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -269,9 +368,13 @@ fun PreActionConfirmationCard(
             ) {
                 val primaryLabel = when (target) {
                     is PendingConfirmationTarget.YouTubeVideo,
-                    is PendingConfirmationTarget.YouTubeFallbackSearch -> "Play"
+                    is PendingConfirmationTarget.YouTubeFallbackSearch,
+                    is PendingConfirmationTarget.LocalSong -> "Play"
                     is PendingConfirmationTarget.LocalFile,
-                    is PendingConfirmationTarget.AppLaunch -> "Open"
+                    is PendingConfirmationTarget.AppLaunch,
+                    is PendingConfirmationTarget.AppDeepLink -> "Open"
+                    is PendingConfirmationTarget.GuidedMessageSend -> "Send"
+                    is PendingConfirmationTarget.SensitiveSettingChange -> "Confirm"
                 }
                 Button(
                     onClick = onApprove,
