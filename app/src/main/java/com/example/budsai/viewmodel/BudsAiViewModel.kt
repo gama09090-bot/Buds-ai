@@ -37,6 +37,8 @@ import com.example.budsai.features.media.ActiveMediaInfo
 import com.example.budsai.features.notifications.LiveNotificationItem
 import com.example.budsai.features.notifications.NotificationBridge
 import com.example.budsai.features.pdf.PdfPageContent
+import com.example.budsai.services.AssistantIntegrationState
+import com.example.budsai.services.BudsAiVoiceInteractionService
 import com.example.budsai.services.BudsAiVoiceService
 import com.example.budsai.services.CommandProcessingService
 import com.example.budsai.services.CommandProcessingSnapshot
@@ -151,6 +153,8 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     val commandProcessingState: StateFlow<CommandProcessingSnapshot> = CommandProcessingService.lastSnapshot
     val devicePowerState: StateFlow<DevicePowerState> = app.devicePowerMonitor.state
     val shizukuState: StateFlow<ShizukuState> = app.shizukuBridge.state
+    val assistantIntegrationState: StateFlow<AssistantIntegrationState> =
+        BudsAiVoiceInteractionService.assistantState
 
     private val _permissions = MutableStateFlow(permissionManager.inspect())
     val permissions: StateFlow<PermissionSnapshot> = _permissions.asStateFlow()
@@ -1224,6 +1228,17 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     fun createDefaultAssistantRoleIntent(): Intent = permissionManager.createRequestAssistantRoleIntent()
     fun createUnrestrictedBatteryIntent(): Intent = app.devicePowerMonitor.createUnrestrictedBatteryIntent()
     fun createOpenShizukuIntent(): Intent = app.shizukuBridge.createOpenShizukuIntent()
+
+    fun launchSystemAssistantOverlay(): Boolean {
+        val launched = BudsAiVoiceInteractionService.requestShowAssistantSession("BUDS AI Control Center")
+        if (!launched) {
+            publishReply(
+                "Set BUDS AI as your Default Digital Assistant first so Android binds the system overlay.",
+                speak = false
+            )
+        }
+        return launched
+    }
 
     fun requestShizukuPermission() {
         val launched = app.shizukuBridge.requestPermission()

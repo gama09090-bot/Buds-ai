@@ -34,6 +34,7 @@ import com.example.budsai.core.system.DevicePowerState
 import com.example.budsai.core.system.ShizukuState
 import com.example.budsai.core.system.ShizukuStatus
 import com.example.budsai.data.preferences.WakeWordSettings
+import com.example.budsai.services.AssistantIntegrationState
 import com.example.ui.theme.AmberNotice
 import com.example.ui.theme.EmeraldPulse
 
@@ -50,7 +51,9 @@ fun SystemPowerReadinessCard(
     powerState: DevicePowerState,
     shizukuState: ShizukuState,
     wakeSettings: WakeWordSettings,
+    assistantState: AssistantIntegrationState = AssistantIntegrationState(),
     onSetDefaultAssistant: () -> Unit,
+    onLaunchAssistantOverlay: () -> Unit = {},
     onAllowUnrestrictedBattery: () -> Unit,
     onToggleAutoStartOnBoot: (Boolean) -> Unit,
     onAuthorizeShizuku: () -> Unit,
@@ -82,6 +85,7 @@ fun SystemPowerReadinessCard(
         Spacer(modifier = Modifier.height(14.dp))
 
         // 1. System Default Digital Assistant (VoiceInteractionService)
+        val assistantActive = permissions.isDefaultAssistant || assistantState.isServiceBound
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -91,7 +95,7 @@ fun SystemPowerReadinessCard(
                 Icon(
                     imageVector = Icons.Rounded.Assistant,
                     contentDescription = null,
-                    tint = if (permissions.isDefaultAssistant) EmeraldPulse else cs.primary,
+                    tint = if (assistantActive) EmeraldPulse else cs.primary,
                     modifier = Modifier.size(22.dp)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -102,32 +106,61 @@ fun SystemPowerReadinessCard(
                         color = cs.onSurface
                     )
                     Text(
-                        text = if (permissions.isDefaultAssistant) {
-                            "Active VoiceInteractionService — lock-screen & background assistant privileges enabled."
+                        text = if (assistantActive) {
+                            "VoiceInteractionService bound — floating assistant overlay & lock-screen safe commands (Time, Battery, Media, Volume) ready."
                         } else {
-                            "Set BUDS AI as Default Assistant to boost lock-screen & background reliability."
+                            "Set BUDS AI as Default Digital Assistant for power-button/gesture overlay & lock-screen voice commands."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
+                    if (assistantState.invocationCount > 0) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        val appCtx = assistantState.activeAssistAppLabel?.let { " • Over $it" } ?: ""
+                        Text(
+                            text = "Last assist: ${assistantState.lastInvocationSource}$appCtx (${assistantState.invocationCount}×)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.primary
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
             StatusPill(
-                label = if (permissions.isDefaultAssistant) "Active" else "Not Set",
+                label = when {
+                    assistantState.isServiceBound -> "Bound"
+                    permissions.isDefaultAssistant -> "Active"
+                    else -> "Not Set"
+                },
                 icon = Icons.Rounded.Assistant,
-                tint = if (permissions.isDefaultAssistant) EmeraldPulse else AmberNotice
+                tint = if (assistantActive) EmeraldPulse else AmberNotice
             )
         }
         Spacer(modifier = Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = onSetDefaultAssistant,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("system_set_default_assistant_button"),
-            shape = RoundedCornerShape(12.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(if (permissions.isDefaultAssistant) "Manage Default Assistant Settings" else "Set BUDS AI as Default Assistant")
+            OutlinedButton(
+                onClick = onSetDefaultAssistant,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("system_set_default_assistant_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(if (assistantActive) "Assistant Settings" else "Set BUDS AI as Default Assistant")
+            }
+            if (assistantState.isServiceBound) {
+                Button(
+                    onClick = onLaunchAssistantOverlay,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("system_test_assistant_overlay_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Test Overlay")
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))

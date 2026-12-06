@@ -136,6 +136,14 @@ class PermissionManager(private val context: Context) {
     }
 
     fun isDefaultAssistantRoleHeld(): Boolean {
+        val serviceActive = runCatching {
+            android.service.voice.VoiceInteractionService.isActiveService(
+                context,
+                ComponentName(context, com.example.budsai.services.BudsAiVoiceInteractionService::class.java)
+            )
+        }.getOrDefault(false)
+        if (serviceActive) return true
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roleManager = context.getSystemService(RoleManager::class.java)
             if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {

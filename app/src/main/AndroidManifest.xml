@@ -171,6 +171,19 @@
             android:exported="false"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
 
+        <!-- Self-contained RecognitionService paired with BudsAiVoiceInteractionService -->
+        <service
+            android:name=".budsai.services.BudsAiRecognitionService"
+            android:exported="true"
+            android:label="@string/recognition_service_label">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.speech"
+                android:resource="@xml/recognition_service" />
+        </service>
+
         <!-- Auto-Start on Boot Receiver (Android 14-16 safe: exempt re-arm or one-tap resume notification) -->
         <receiver
             android:name=".budsai.services.BootCompletedReceiver"

@@ -69,6 +69,7 @@ import com.example.budsai.core.voice.WakeWordMatcher
 import com.example.budsai.data.preferences.MicrophoneSourcePreference
 import com.example.budsai.data.preferences.VoiceLanguageMode
 import com.example.budsai.data.preferences.WakeWordSettings
+import com.example.budsai.services.AssistantIntegrationState
 import com.example.budsai.services.MicrophoneRecordingState
 import com.example.budsai.services.MicrophoneServiceSnapshot
 import com.example.budsai.ui.components.GlassSurfaceCard
@@ -90,6 +91,7 @@ fun WakeWordControlScreen(
     bluetoothState: BluetoothAudioState,
     powerState: DevicePowerState,
     shizukuState: ShizukuState,
+    assistantIntegrationState: AssistantIntegrationState = AssistantIntegrationState(),
     onNavigateBack: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onPauseListening: () -> Unit,
@@ -110,6 +112,7 @@ fun WakeWordControlScreen(
     onToggleAllowNetworkFallback: (Boolean) -> Unit,
     onToggleSaveVoiceHistory: (Boolean) -> Unit,
     onSetDefaultAssistant: () -> Unit,
+    onLaunchAssistantOverlay: () -> Unit = {},
     onAllowUnrestrictedBattery: () -> Unit,
     onToggleAutoStartOnBoot: (Boolean) -> Unit,
     onAuthorizeShizuku: () -> Unit,
@@ -364,7 +367,9 @@ fun WakeWordControlScreen(
                 powerState = powerState,
                 shizukuState = shizukuState,
                 wakeSettings = wakeSettings,
+                assistantState = assistantIntegrationState,
                 onSetDefaultAssistant = onSetDefaultAssistant,
+                onLaunchAssistantOverlay = onLaunchAssistantOverlay,
                 onAllowUnrestrictedBattery = onAllowUnrestrictedBattery,
                 onToggleAutoStartOnBoot = onToggleAutoStartOnBoot,
                 onAuthorizeShizuku = onAuthorizeShizuku,

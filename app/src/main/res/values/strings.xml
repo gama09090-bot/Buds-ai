@@ -34,6 +34,7 @@
     <string name="action_pause_listening">Pause</string>
     <string name="action_resume_listening">Resume</string>
     <string name="voice_interaction_service_label">BUDS AI Assistant</string>
+    <string name="recognition_service_label">BUDS AI Speech Recognition</string>
     <string name="boot_resume_channel_name">Boot &amp; Readiness Alerts</string>
     <string name="boot_resume_channel_desc">One-tap prompt to resume Hey Gamma after restarting your phone</string>
     <string name="boot_resume_title">Tap to Resume Hey Gamma</string>

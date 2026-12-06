@@ -66,6 +66,7 @@ import com.example.budsai.core.permissions.MicrophonePermissionAction
 import com.example.budsai.core.permissions.MicrophoneRationaleDecision
 import com.example.budsai.core.permissions.PermissionManager
 import com.example.budsai.services.BootCompletedReceiver
+import com.example.budsai.services.BudsAiVoiceInteractionService
 import com.example.budsai.services.BudsAiWidgetProvider
 import com.example.budsai.ui.components.MicrophonePermissionRationaleDialog
 import com.example.budsai.ui.screens.AiStudioScreen
@@ -103,6 +104,7 @@ class MainActivity : ComponentActivity() {
     private val autoListenTrigger = mutableStateOf(false)
     private val resumeHeyGammaTrigger = mutableStateOf(false)
     private val deepRouteTrigger = mutableStateOf<String?>(null)
+    private val pendingVoiceCommandTrigger = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,7 +126,9 @@ class MainActivity : ComponentActivity() {
                     resumeHeyGammaNow = resumeHeyGammaTrigger.value,
                     onResumeHeyGammaConsumed = { resumeHeyGammaTrigger.value = false },
                     deepRoute = deepRouteTrigger.value,
-                    onDeepRouteConsumed = { deepRouteTrigger.value = null }
+                    onDeepRouteConsumed = { deepRouteTrigger.value = null },
+                    pendingVoiceCommand = pendingVoiceCommandTrigger.value,
+                    onPendingVoiceCommandConsumed = { pendingVoiceCommandTrigger.value = null }
                 )
             }
         }
@@ -137,7 +141,12 @@ class MainActivity : ComponentActivity() {
 
     private fun consumeIntentExtras(intent: Intent?) {
         if (intent == null) return
-        if (intent.getBooleanExtra(BudsAiWidgetProvider.EXTRA_AUTO_LISTEN, false) ||
+        val pendingCmd = intent.getStringExtra(BudsAiVoiceInteractionService.EXTRA_PENDING_VOICE_COMMAND)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (pendingCmd != null) {
+            pendingVoiceCommandTrigger.value = pendingCmd
+        } else if (intent.getBooleanExtra(BudsAiWidgetProvider.EXTRA_AUTO_LISTEN, false) ||
             intent.action == Intent.ACTION_ASSIST ||
             intent.action == Intent.ACTION_VOICE_COMMAND
         ) {
@@ -161,7 +170,9 @@ private fun BudsAiRootScaffold(
     resumeHeyGammaNow: Boolean,
     onResumeHeyGammaConsumed: () -> Unit,
     deepRoute: String?,
-    onDeepRouteConsumed: () -> Unit
+    onDeepRouteConsumed: () -> Unit,
+    pendingVoiceCommand: String?,
+    onPendingVoiceCommandConsumed: () -> Unit
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -177,6 +188,7 @@ private fun BudsAiRootScaffold(
     val earbudsBluetoothState by viewModel.earbudsBluetoothState.collectAsStateWithLifecycle()
     val devicePowerState by viewModel.devicePowerState.collectAsStateWithLifecycle()
     val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
+    val assistantIntegrationState by viewModel.assistantIntegrationState.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val recentCommands by viewModel.recentCommands.collectAsStateWithLifecycle()
@@ -396,6 +408,14 @@ private fun BudsAiRootScaffold(
             } else {
                 requestMicrophoneWithRationale(MicrophonePermissionAction.ENABLE_HEY_GAMMA_WAKE_WORD)
             }
+        }
+    }
+
+    LaunchedEffect(pendingVoiceCommand) {
+        val cmd = pendingVoiceCommand
+        if (!cmd.isNullOrBlank()) {
+            onPendingVoiceCommandConsumed()
+            viewModel.handleTypedCommand(cmd)
         }
     }
 
@@ -646,6 +666,7 @@ private fun BudsAiRootScaffold(
                                 bluetoothState = bluetoothState,
                                 powerState = devicePowerState,
                                 shizukuState = shizukuState,
+                                assistantIntegrationState = assistantIntegrationState,
                                 onNavigateBack = { navController.popBackStack() },
                                 onToggleEnabled = { enabled ->
                                     if (enabled && !permissions.recordAudioGranted) {
@@ -678,6 +699,7 @@ private fun BudsAiRootScaffold(
                                             runCatching { context.startActivity(viewModel.permissionManager.createAssistantSettingsIntent()) }
                                         }
                                 },
+                                onLaunchAssistantOverlay = { viewModel.launchSystemAssistantOverlay() },
                                 onAllowUnrestrictedBattery = {
                                     runCatching { context.startActivity(viewModel.createUnrestrictedBatteryIntent()) }
                                 },
@@ -808,7 +830,11 @@ private fun BudsAiRootScaffold(
                                     runCatching { context.startActivity(viewModel.permissionManager.createInputMethodSettingsIntent()) }
                                 },
                                 onOpenAssistantSettings = {
-                                    runCatching { context.startActivity(viewModel.permissionManager.createAssistantSettingsIntent()) }
+                                    val roleIntent = viewModel.createDefaultAssistantRoleIntent()
+                                    runCatching { assistantRoleLauncher.launch(roleIntent) }
+                                        .onFailure {
+                                            runCatching { context.startActivity(viewModel.permissionManager.createAssistantSettingsIntent()) }
+                                        }
                                 },
                                 onOpenAppSettings = {
                                     runCatching { context.startActivity(viewModel.permissionManager.createAppSettingsIntent()) }
