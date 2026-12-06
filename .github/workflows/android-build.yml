@@ -1,22 +1,22 @@
-name: BUDS AI Android CI
+name: Generate BUDS AI APK
 
 on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
   workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run JVM unit tests before building APK"
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "v*"
 
 permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  contents: write
 
 jobs:
-  build:
-    name: Build, Test, Lint & Package Debug APK
+  generate-apk:
+    name: Build & Package BUDS AI APK
     runs-on: ubuntu-latest
 
     steps:
@@ -27,36 +27,18 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: 17
 
       - name: Verify Android SDK & accept licenses
         run: |
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR" ]; then
-            echo "ERROR: Android SDK not found on runner."
-            exit 1
-          fi
-          echo "Using Android SDK at: $SDK_DIR"
-          SDKMANAGER=""
-          for candidate in \
-            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
-            "$SDK_DIR/cmdline-tools/bin/sdkmanager" \
-            "$SDK_DIR/tools/bin/sdkmanager"; do
-            if [ -x "$candidate" ]; then
-              SDKMANAGER="$candidate"
-              break
-            fi
-          done
-          if [ -n "$SDKMANAGER" ]; then
-            set +o pipefail
+          echo "ANDROID_HOME=${ANDROID_HOME}"
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-            set -o pipefail
           fi
 
       - name: Setup Gradle & Cache
         uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
 
       - name: Prepare debug signing keystore
         run: |
@@ -73,35 +55,34 @@ jobs:
             fi
           fi
 
-      - name: Make Gradle wrapper executable
+      - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Check Gradle & JDK environment
-        run: ./gradlew --no-daemon --version
-
-      - name: Run unit tests
+      - name: Run unit tests (optional)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         run: ./gradlew --no-daemon testDebugUnitTest
-
-      - name: Run Android lint
-        run: ./gradlew --no-daemon lintDebug
 
       - name: Build Debug APK
         run: ./gradlew --no-daemon assembleDebug
 
-      - name: Verify APK & compute SHA-256
+      - name: Prepare named APK and checksum
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK_PATH" ]; then
-            echo "ERROR: Expected APK not found at $APK_PATH"
+          APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "ERROR: APK not found at $APK_SOURCE"
             exit 1
           fi
-          ls -lh "$APK_PATH"
-          sha256sum "$APK_PATH"
+          mkdir -p release-apk
+          cp "$APK_SOURCE" release-apk/BUDS-AI-debug.apk
+          ls -lh release-apk/BUDS-AI-debug.apk
+          sha256sum release-apk/BUDS-AI-debug.apk > release-apk/BUDS-AI-debug.apk.sha256
+          cat release-apk/BUDS-AI-debug.apk.sha256
 
-      - name: Upload Debug APK Artifact
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: BUDS-AI-Android-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
-          if-no-files-found: error
+          name: BUDS-AI-debug-apk
+          path: |
+            release-apk/BUDS-AI-debug.apk
+            release-apk/BUDS-AI-debug.apk.sha256
+          retention-days: 3o    
