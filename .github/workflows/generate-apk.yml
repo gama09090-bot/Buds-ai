@@ -4,15 +4,23 @@ on:
   workflow_dispatch:
     inputs:
       run_tests:
-        description: "Run JVM unit tests before building APK"
+        description: "Run JVM unit tests before packaging APK"
         type: boolean
         default: true
+      run_lint:
+        description: "Run Android Lint before packaging APK"
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
 
 permissions:
   contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   generate-apk:
@@ -27,18 +35,36 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
       - name: Verify Android SDK & accept licenses
         run: |
-          echo "ANDROID_HOME=${ANDROID_HOME}"
-          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "$SDKMANAGER" ]; then
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR" ]; then
+            echo "ERROR: Android SDK not found on runner."
+            exit 1
+          fi
+          echo "Using Android SDK at: $SDK_DIR"
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_DIR/cmdline-tools/bin/sdkmanager" \
+            "$SDK_DIR/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -n "$SDKMANAGER" ]; then
+            set +o pipefail
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            set -o pipefail
           fi
 
       - name: Setup Gradle & Cache
         uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
       - name: Prepare debug signing keystore
         run: |
@@ -55,17 +81,21 @@ jobs:
             fi
           fi
 
-      - name: Grant execute permission for gradlew
+      - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Run unit tests (optional)
+      - name: Run unit tests
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Run Android lint
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_lint }}
+        run: ./gradlew --no-daemon lintDebug
 
       - name: Build Debug APK
         run: ./gradlew --no-daemon assembleDebug
 
-      - name: Prepare named APK and checksum
+      - name: Package named APK & SHA-256 checksum
         run: |
           APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_SOURCE" ]; then
@@ -74,15 +104,35 @@ jobs:
           fi
           mkdir -p release-apk
           cp "$APK_SOURCE" release-apk/BUDS-AI-debug.apk
-          ls -lh release-apk/BUDS-AI-debug.apk
           sha256sum release-apk/BUDS-AI-debug.apk > release-apk/BUDS-AI-debug.apk.sha256
+          ls -lh release-apk/BUDS-AI-debug.apk
           cat release-apk/BUDS-AI-debug.apk.sha256
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: BUDS-AI-debug-apk
+          name: BUDS-AI-debug-apk-${{ github.run_number }}
           path: |
             release-apk/BUDS-AI-debug.apk
             release-apk/BUDS-AI-debug.apk.sha256
-          retention-days: 3o    
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if gh release view "$TAG_NAME" > /dev/null 2>&1; then
+            gh release upload "$TAG_NAME" \
+              release-apk/BUDS-AI-debug.apk \
+              release-apk/BUDS-AI-debug.apk.sha256 \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              release-apk/BUDS-AI-debug.apk \
+              release-apk/BUDS-AI-debug.apk.sha256 \
+              --title "BUDS AI $TAG_NAME" \
+              --generate-notes
+          fi
