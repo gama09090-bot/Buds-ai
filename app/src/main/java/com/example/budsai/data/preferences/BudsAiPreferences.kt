@@ -33,6 +33,13 @@ enum class MicrophoneSourcePreference(val label: String) {
     PHONE_ONLY("Phone Mic")
 }
 
+enum class PreferredVideoPlayer(val label: String) {
+    AUTO_NEWPIPE_FIRST("Auto (NewPipe)"),
+    NEWPIPE("NewPipe"),
+    YOUTUBE("YouTube"),
+    SYSTEM_CHOOSER("System Chooser")
+}
+
 data class FeatureToggles(
     val voiceRecognition: Boolean = true,
     val bluetoothEngine: Boolean = true,
@@ -79,6 +86,14 @@ data class UserSettings(
     val lowPowerMinimalMotion: Boolean = false,
     val onboardingSeen: Boolean = false,
     val selectedPdfFolderUri: String = "",
+    val studyFolderUris: Set<String> = emptySet(),
+    val alwaysAskBeforeOpening: Boolean = true,
+    val preferredVideoPlayer: PreferredVideoPlayer = PreferredVideoPlayer.AUTO_NEWPIPE_FIRST,
+    val openPdfInBuiltInReader: Boolean = true,
+    val keepNewPipeAlive: Boolean = false,
+    val shizukuFullPdfStorage: Boolean = false,
+    val shizukuAutoAllowNotificationListener: Boolean = true,
+    val wakeScreenForOfficialYouTube: Boolean = false,
     val allowedNotificationPackages: Set<String> = DEFAULT_NOTIFICATION_PACKAGES,
     val features: FeatureToggles = FeatureToggles(),
     val wakeWord: WakeWordSettings = WakeWordSettings()
@@ -110,6 +125,14 @@ class BudsAiPreferences(private val context: Context) {
         val LOW_POWER_MOTION = booleanPreferencesKey("low_power_motion")
         val ONBOARDING_SEEN = booleanPreferencesKey("onboarding_seen")
         val PDF_FOLDER_URI = stringPreferencesKey("pdf_folder_uri")
+        val STUDY_FOLDER_URIS = stringSetPreferencesKey("study_folder_uris")
+        val ALWAYS_ASK_BEFORE_OPENING = booleanPreferencesKey("always_ask_before_opening")
+        val PREFERRED_VIDEO_PLAYER = stringPreferencesKey("preferred_video_player")
+        val OPEN_PDF_BUILT_IN = booleanPreferencesKey("open_pdf_built_in")
+        val KEEP_NEWPIPE_ALIVE = booleanPreferencesKey("keep_newpipe_alive")
+        val SHIZUKU_FULL_PDF_STORAGE = booleanPreferencesKey("shizuku_full_pdf_storage")
+        val SHIZUKU_AUTO_NOTIF_LISTENER = booleanPreferencesKey("shizuku_auto_notif_listener")
+        val WAKE_SCREEN_OFFICIAL_YOUTUBE = booleanPreferencesKey("wake_screen_official_youtube")
         val ALLOWED_NOTIF_PACKAGES = stringSetPreferencesKey("allowed_notif_packages")
 
         val FEAT_VOICE = booleanPreferencesKey("feat_voice")
@@ -160,6 +183,16 @@ class BudsAiPreferences(private val context: Context) {
             lowPowerMinimalMotion = prefs[Keys.LOW_POWER_MOTION] ?: false,
             onboardingSeen = prefs[Keys.ONBOARDING_SEEN] ?: false,
             selectedPdfFolderUri = prefs[Keys.PDF_FOLDER_URI] ?: "",
+            studyFolderUris = prefs[Keys.STUDY_FOLDER_URIS] ?: emptySet(),
+            alwaysAskBeforeOpening = prefs[Keys.ALWAYS_ASK_BEFORE_OPENING] ?: true,
+            preferredVideoPlayer = prefs[Keys.PREFERRED_VIDEO_PLAYER]?.let {
+                runCatching { PreferredVideoPlayer.valueOf(it) }.getOrNull()
+            } ?: PreferredVideoPlayer.AUTO_NEWPIPE_FIRST,
+            openPdfInBuiltInReader = prefs[Keys.OPEN_PDF_BUILT_IN] ?: true,
+            keepNewPipeAlive = prefs[Keys.KEEP_NEWPIPE_ALIVE] ?: false,
+            shizukuFullPdfStorage = prefs[Keys.SHIZUKU_FULL_PDF_STORAGE] ?: false,
+            shizukuAutoAllowNotificationListener = prefs[Keys.SHIZUKU_AUTO_NOTIF_LISTENER] ?: true,
+            wakeScreenForOfficialYouTube = prefs[Keys.WAKE_SCREEN_OFFICIAL_YOUTUBE] ?: false,
             allowedNotificationPackages = prefs[Keys.ALLOWED_NOTIF_PACKAGES]
                 ?: UserSettings.DEFAULT_NOTIFICATION_PACKAGES,
             features = FeatureToggles(
@@ -343,5 +376,48 @@ class BudsAiPreferences(private val context: Context) {
 
     suspend fun setShizukuDirectCallEnabled(enabled: Boolean) {
         context.budsAiDataStore.edit { it[Keys.WAKE_SHIZUKU_DIRECT_CALL] = enabled }
+    }
+
+    suspend fun setAlwaysAskBeforeOpening(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.ALWAYS_ASK_BEFORE_OPENING] = enabled }
+    }
+
+    suspend fun setPreferredVideoPlayer(player: PreferredVideoPlayer) {
+        context.budsAiDataStore.edit { it[Keys.PREFERRED_VIDEO_PLAYER] = player.name }
+    }
+
+    suspend fun setOpenPdfInBuiltInReader(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.OPEN_PDF_BUILT_IN] = enabled }
+    }
+
+    suspend fun setKeepNewPipeAlive(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.KEEP_NEWPIPE_ALIVE] = enabled }
+    }
+
+    suspend fun setShizukuFullPdfStorage(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.SHIZUKU_FULL_PDF_STORAGE] = enabled }
+    }
+
+    suspend fun setShizukuAutoAllowNotificationListener(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.SHIZUKU_AUTO_NOTIF_LISTENER] = enabled }
+    }
+
+    suspend fun setWakeScreenForOfficialYouTube(enabled: Boolean) {
+        context.budsAiDataStore.edit { it[Keys.WAKE_SCREEN_OFFICIAL_YOUTUBE] = enabled }
+    }
+
+    suspend fun addStudyFolderUri(uri: String) {
+        if (uri.isBlank()) return
+        context.budsAiDataStore.edit { prefs ->
+            val current = prefs[Keys.STUDY_FOLDER_URIS] ?: emptySet()
+            prefs[Keys.STUDY_FOLDER_URIS] = current + uri
+        }
+    }
+
+    suspend fun removeStudyFolderUri(uri: String) {
+        context.budsAiDataStore.edit { prefs ->
+            val current = prefs[Keys.STUDY_FOLDER_URIS] ?: emptySet()
+            prefs[Keys.STUDY_FOLDER_URIS] = current - uri
+        }
     }
 }

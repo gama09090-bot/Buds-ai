@@ -188,6 +188,12 @@ private fun BudsAiRootScaffold(
     val earbudsBluetoothState by viewModel.earbudsBluetoothState.collectAsStateWithLifecycle()
     val devicePowerState by viewModel.devicePowerState.collectAsStateWithLifecycle()
     val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
+    val shizukuPowerState by viewModel.shizukuPowerState.collectAsStateWithLifecycle()
+    val shizukuAutoUnlockReport by viewModel.shizukuAutoUnlockReport.collectAsStateWithLifecycle()
+    val pendingConfirmation by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
+    val missingFileQuery by viewModel.missingFileQueryForSafWizard.collectAsStateWithLifecycle()
+    val indexedLocalFilesCount by viewModel.indexedLocalFilesCount.collectAsStateWithLifecycle()
+    val isNewPipeInstalled by viewModel.isNewPipeInstalled.collectAsStateWithLifecycle()
     val assistantIntegrationState by viewModel.assistantIntegrationState.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
@@ -301,6 +307,14 @@ private fun BudsAiRootScaffold(
     ) { uri ->
         if (uri != null) {
             viewModel.importPdfFolder(uri)
+        }
+    }
+
+    val studyFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.grantStudyFolderUri(uri)
         }
     }
 
@@ -543,7 +557,16 @@ private fun BudsAiRootScaffold(
                                 onOpenBluetoothSettings = {
                                     runCatching { context.startActivity(viewModel.createBluetoothSettingsIntent()) }
                                 },
-                                onNavigateTo = { navigateSmart(it) }
+                                onNavigateTo = { navigateSmart(it) },
+                                pendingConfirmation = pendingConfirmation,
+                                missingFileQuery = missingFileQuery,
+                                indexedLocalFilesCount = indexedLocalFilesCount,
+                                onApprovePendingAction = { viewModel.approvePendingConfirmation() },
+                                onNextPendingAction = { viewModel.nextPendingConfirmation() },
+                                onCancelPendingAction = { viewModel.cancelPendingConfirmation(timedOut = false) },
+                                onGrantStudyFolder = { studyFolderPicker.launch(null) },
+                                onReindexLocalFiles = { viewModel.reindexLocalFiles(silent = false) },
+                                onDismissMissingFileBanner = { viewModel.dismissMissingFileBanner() }
                             )
                         }
 
@@ -709,6 +732,7 @@ private fun BudsAiRootScaffold(
                                     runCatching { context.startActivity(viewModel.createOpenShizukuIntent()) }
                                 },
                                 onApplyShizukuBackgroundRelief = { viewModel.applyShizukuBackgroundRelief() },
+                                onRunShizukuAutoUnlock = { viewModel.runShizukuAutoPermissionUnlock() },
                                 onToggleShizukuAppClose = { enabled -> viewModel.setShizukuAppCloseEnabled(enabled) },
                                 onToggleShizukuDirectCall = { enabled -> viewModel.setShizukuDirectCallEnabled(enabled) },
                                 onRequestMicPermission = {
@@ -716,7 +740,16 @@ private fun BudsAiRootScaffold(
                                 },
                                 onOpenAppSettings = {
                                     runCatching { context.startActivity(viewModel.permissionManager.createAppSettingsIntent()) }
-                                }
+                                },
+                                userSettings = settings,
+                                shizukuPowerState = shizukuPowerState,
+                                isNewPipeInstalled = isNewPipeInstalled,
+                                onUnblockAllViaShizukuPower = { viewModel.unblockAllViaShizukuPowerMode() },
+                                onSelectPreferredVideoPlayer = { viewModel.setPreferredVideoPlayer(it) },
+                                onToggleKeepNewPipeAlive = { viewModel.setKeepNewPipeAlive(it) },
+                                onToggleShizukuFullPdfStorage = { viewModel.setShizukuFullPdfStorage(it) },
+                                onToggleShizukuAutoAllowNotifListener = { viewModel.setShizukuAutoAllowNotificationListener(it) },
+                                onToggleWakeScreenOfficialYouTube = { viewModel.setWakeScreenForOfficialYouTube(it) }
                             )
                         }
 
@@ -819,12 +852,28 @@ private fun BudsAiRootScaffold(
                                 onRequestMicPermission = {
                                     requestMicrophoneWithRationale(MicrophonePermissionAction.GRANT_ONLY)
                                 },
+                                onRequestNotificationsPermission = {
+                                    val notifPerms = viewModel.permissionManager.runtimePermissionsForFeature("notifications")
+                                    if (notifPerms.isNotEmpty() && !permissions.postNotificationsGranted) {
+                                        runtimePermLauncher.launch(notifPerms)
+                                    } else {
+                                        runCatching {
+                                            context.startActivity(viewModel.permissionManager.createAppNotificationSettingsIntent())
+                                        }
+                                    }
+                                },
                                 onRequestBluetoothPermission = {
                                     val perms = viewModel.permissionManager.runtimePermissionsForFeature("bluetooth")
                                     if (perms.isNotEmpty()) runtimePermLauncher.launch(perms)
                                 },
                                 onOpenNotificationSettings = {
                                     runCatching { context.startActivity(viewModel.permissionManager.createNotificationAccessIntent()) }
+                                },
+                                onOpenMediaAudioSettings = {
+                                    runCatching { context.startActivity(viewModel.permissionManager.createSoundAndAudioSettingsIntent()) }
+                                },
+                                onRequestBatteryOptimizationExempt = {
+                                    runCatching { context.startActivity(viewModel.createUnrestrictedBatteryIntent()) }
                                 },
                                 onOpenKeyboardSettings = {
                                     runCatching { context.startActivity(viewModel.permissionManager.createInputMethodSettingsIntent()) }
@@ -836,12 +885,27 @@ private fun BudsAiRootScaffold(
                                             runCatching { context.startActivity(viewModel.permissionManager.createAssistantSettingsIntent()) }
                                         }
                                 },
+                                onLaunchAssistantOverlay = { viewModel.launchSystemAssistantOverlay() },
+                                shizukuState = shizukuState,
+                                shizukuUnlockReport = shizukuAutoUnlockReport,
+                                assistantState = assistantIntegrationState,
+                                onAuthorizeShizuku = { viewModel.requestShizukuPermission() },
+                                onOpenShizukuApp = {
+                                    runCatching { context.startActivity(viewModel.createOpenShizukuIntent()) }
+                                },
+                                onRunShizukuAutoUnlock = { viewModel.runShizukuAutoPermissionUnlock() },
                                 onOpenAppSettings = {
                                     runCatching { context.startActivity(viewModel.permissionManager.createAppSettingsIntent()) }
                                 },
                                 onTogglePrivacyMode = { viewModel.updateFeatureToggle("privacy", it) },
                                 onClearAllData = { viewModel.clearAllLocalData() },
-                                onDismissCrashReport = { viewModel.dismissCrashReport() }
+                                onDismissCrashReport = { viewModel.dismissCrashReport() },
+                                indexedLocalFilesCount = indexedLocalFilesCount,
+                                onAlwaysAskBeforeOpeningChange = { viewModel.setAlwaysAskBeforeOpening(it) },
+                                onPreferredVideoPlayerChange = { viewModel.setPreferredVideoPlayer(it) },
+                                onOpenPdfInBuiltInReaderChange = { viewModel.setOpenPdfInBuiltInReader(it) },
+                                onGrantStudyFolder = { studyFolderPicker.launch(null) },
+                                onReindexLocalFiles = { viewModel.reindexLocalFiles(silent = false) }
                             )
                         }
                     }

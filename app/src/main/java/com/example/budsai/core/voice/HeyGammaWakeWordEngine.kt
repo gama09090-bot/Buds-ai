@@ -24,6 +24,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
 import com.example.budsai.core.bluetooth.BluetoothAudioManager
+import com.example.budsai.core.command.FuzzyPhoneticMatcher
 import com.example.budsai.data.preferences.VoiceLanguageMode
 import com.example.budsai.data.preferences.WakeWordSettings
 import kotlinx.coroutines.CoroutineScope
@@ -603,23 +604,27 @@ class HeyGammaWakeWordEngine(
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
-                    val candidate = partialResults
+                    val candidates = partialResults
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        ?.trim()
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        ?.distinct()
+                        ?.take(5)
                         .orEmpty()
-                    if (candidate.isNotEmpty()) {
-                        evaluateCandidate(candidate, isFinal = false)
+                    if (candidates.isNotEmpty()) {
+                        evaluateCandidates(candidates, isFinal = false)
                     }
                 }
 
                 override fun onResults(results: Bundle?) {
-                    val candidate = results
+                    val candidates = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        ?.trim()
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        ?.distinct()
+                        ?.take(5)
                         .orEmpty()
-                    evaluateCandidate(candidate, isFinal = true)
+                    evaluateCandidates(candidates, isFinal = true)
                 }
 
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -630,7 +635,7 @@ class HeyGammaWakeWordEngine(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLanguage.localeTag)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, hasOnDevice || !activeSettings.allowNetworkSpeechFallback)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
             }
@@ -646,7 +651,7 @@ class HeyGammaWakeWordEngine(
         }
     }
 
-    private fun evaluateCandidate(candidate: String, isFinal: Boolean) {
+    private fun evaluateCandidates(candidates: List<String>, isFinal: Boolean) {
         val now = System.currentTimeMillis()
         if (WakeWordMatcher.isDuplicateWakeTrigger(now, lastTriggerAtMs, cooldownMs = 1_800L)) {
             if (isFinal) {
@@ -658,13 +663,37 @@ class HeyGammaWakeWordEngine(
             return
         }
 
-        val result = WakeWordMatcher.evaluate(
-            transcript = candidate,
-            wakePhrase = activeSettings.wakePhrase,
-            sensitivity = activeSettings.sensitivity,
-            allowBareGamma = activeSettings.allowBareGamma
-        )
-        if (result.matched) {
+        var matchedCandidate: String? = null
+        var matchedResult: WakeMatchResult? = null
+        for (rawCandidate in candidates) {
+            val direct = WakeWordMatcher.evaluate(
+                transcript = rawCandidate,
+                wakePhrase = activeSettings.wakePhrase,
+                sensitivity = activeSettings.sensitivity,
+                allowBareGamma = activeSettings.allowBareGamma
+            )
+            if (direct.matched) {
+                matchedCandidate = rawCandidate
+                matchedResult = direct
+                break
+            }
+            val rewritten = FuzzyPhoneticMatcher.applyPhoneticAndFuzzyRewrite(rawCandidate.lowercase())
+            if (rewritten != rawCandidate.lowercase()) {
+                val fuzzy = WakeWordMatcher.evaluate(
+                    transcript = rewritten,
+                    wakePhrase = activeSettings.wakePhrase,
+                    sensitivity = activeSettings.sensitivity,
+                    allowBareGamma = activeSettings.allowBareGamma
+                )
+                if (fuzzy.matched) {
+                    matchedCandidate = rawCandidate
+                    matchedResult = fuzzy
+                    break
+                }
+            }
+        }
+
+        if (matchedResult != null && matchedCandidate != null) {
             lastTriggerAtMs = now
             pausedForCommand = true
             verifyingPhrase = false
@@ -674,11 +703,11 @@ class HeyGammaWakeWordEngine(
             _state.value = _state.value.copy(
                 phase = WakeEnginePhase.WAKE_DETECTED,
                 lastDetectedAtMs = lastTriggerAtMs,
-                lastHeardSnippet = candidate,
+                lastHeardSnippet = matchedCandidate,
                 statusDetail = "\"${activeSettings.wakePhrase}\" detected!"
             )
             playActivationFeedback()
-            onWakeDetected(result.trailingCommand)
+            onWakeDetected(matchedResult.trailingCommand)
             return
         }
 
@@ -690,7 +719,7 @@ class HeyGammaWakeWordEngine(
             if (!pausedForCommand && !pausedByUser && activeSettings.enabled) {
                 _state.value = _state.value.copy(
                     phase = WakeEnginePhase.ARMED_VAD_IDLE,
-                    lastHeardSnippet = candidate,
+                    lastHeardSnippet = candidates.firstOrNull().orEmpty(),
                     liveMicRms = 0f,
                     statusDetail = "Armed (${_state.value.activeVadSampleRateHz / 1000} kHz PCM VAD) for \"${activeSettings.wakePhrase}\"..."
                 )

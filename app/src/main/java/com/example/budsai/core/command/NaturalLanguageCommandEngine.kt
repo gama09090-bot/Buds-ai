@@ -58,14 +58,151 @@ class NaturalLanguageCommandEngine {
         speechConfidence: Float = 1.0f,
         wakePhrase: String = "Hey Gamma"
     ): ParsedCommand {
-        val raw = input.trim()
-        if (raw.isEmpty()) {
+        val normalizedOriginal = FuzzyPhoneticMatcher.applySafeMultiWordAliases(normalizeInput(input))
+        val direct = parseNormalizedInternal(
+            raw = input.trim(),
+            normalizedInput = normalizedOriginal,
+            customAliases = customAliases,
+            speechConfidence = speechConfidence,
+            wakePhrase = wakePhrase
+        )
+        if (direct.category != CommandCategory.UNKNOWN_COMMAND) {
+            return direct
+        }
+
+        // Pass 2: Apply built-in Hinglish/English phonetic aliases + bounded Levenshtein token rewrite
+        val rewritten = FuzzyPhoneticMatcher.applyPhoneticAndFuzzyRewrite(normalizedOriginal)
+        if (rewritten.isNotEmpty() && rewritten != normalizedOriginal) {
+            val fuzzyTokenResult = parseNormalizedInternal(
+                raw = input.trim(),
+                normalizedInput = rewritten,
+                customAliases = customAliases,
+                speechConfidence = (speechConfidence * 0.94f).coerceIn(0.3f, 1.0f),
+                wakePhrase = wakePhrase
+            )
+            if (fuzzyTokenResult.category != CommandCategory.UNKNOWN_COMMAND) {
+                return fuzzyTokenResult
+            }
+        }
+
+        // Pass 3: Whole-phrase Levenshtein fallback against canonical commands
+        val strippedForPhrase = stripLeadingWakePhrase(
+            rewritten.ifEmpty { normalizedOriginal },
+            normalizeInput(wakePhrase)
+        )
+        FuzzyPhoneticMatcher.matchCanonicalPhrase(strippedForPhrase)?.let { (canonical, sim) ->
+            val phraseMatch = parseNormalizedInternal(
+                raw = input.trim(),
+                normalizedInput = canonical,
+                customAliases = customAliases,
+                speechConfidence = (speechConfidence * sim).coerceIn(0.45f, 0.95f),
+                wakePhrase = wakePhrase
+            )
+            if (phraseMatch.category != CommandCategory.UNKNOWN_COMMAND) {
+                return phraseMatch
+            }
+        }
+
+        return direct
+    }
+
+    /**
+     * Evaluates up to the top 5 `SpeechRecognizer.RESULTS_RECOGNITION` candidates using exact rules,
+     * Hinglish/English phonetic aliases, and Levenshtein fuzzy matching, picking the highest-value
+     * executable command instead of blindly trusting only candidate #1.
+     */
+    fun parseBestCandidate(
+        candidates: List<String>,
+        confidenceScores: FloatArray? = null,
+        customAliases: List<CustomAliasEntity> = emptyList(),
+        wakePhrase: String = "Hey Gamma"
+    ): ParsedCommand {
+        val topFive = candidates
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(5)
+
+        if (topFive.isEmpty()) {
+            return ParsedCommand(CommandCategory.UNKNOWN_COMMAND, "", confidence = 0f)
+        }
+
+        var bestParsed: ParsedCommand? = null
+        var bestScore = -1f
+
+        topFive.forEachIndexed { index, candidate ->
+            val rawSpeechScore = confidenceScores
+                ?.getOrNull(index)
+                ?.takeIf { it in 0f..1f }
+                ?: (0.90f - index * 0.05f).coerceAtLeast(0.65f)
+
+            val parsed = parse(
+                input = candidate,
+                customAliases = customAliases,
+                speechConfidence = rawSpeechScore,
+                wakePhrase = wakePhrase
+            )
+
+            // Strongly prefer any matched real command over UNKNOWN_COMMAND, with subtle rank tie-breaker
+            val rankBonus = (5 - index) * 0.015f
+            val intentBonus = when (parsed.category) {
+                CommandCategory.UNKNOWN_COMMAND -> 0f
+                CommandCategory.WAKE_ASSISTANT -> 0.45f
+                else -> 1.0f
+            }
+            val totalScore = intentBonus + parsed.confidence + rankBonus
+
+            if (totalScore > bestScore) {
+                bestScore = totalScore
+                bestParsed = parsed
+            }
+        }
+
+        return bestParsed ?: ParsedCommand(CommandCategory.UNKNOWN_COMMAND, topFive.first(), confidence = 0.2f)
+    }
+
+    /**
+     * High-level Smart Hinglish Intent & Query Extraction Brain inspecting up to top 5
+     * SpeechRecognizer candidates, stripping conversational filler phrases, and returning the
+     * canonical [SmartIntentAction], clean core query, file-type hint, and quality modifiers.
+     */
+    fun extractSmartIntent(
+        candidates: List<String>,
+        confidenceScores: FloatArray? = null,
+        customAliases: List<CustomAliasEntity> = emptyList(),
+        wakePhrase: String = "Hey Gamma"
+    ): SmartIntentExtraction {
+        val parsed = parseBestCandidate(candidates, confidenceScores, customAliases, wakePhrase)
+        val action = when (parsed.category) {
+            CommandCategory.YOUTUBE_SEARCH -> SmartIntentAction.YOUTUBE_SMART_PLAY
+            CommandCategory.LOCAL_FILE_OPEN, CommandCategory.PDF_OPEN -> SmartIntentAction.LOCAL_FILE_OPEN
+            CommandCategory.APP_OPEN -> SmartIntentAction.APP_LAUNCH
+            CommandCategory.REPLAY_LAST_MEDIA -> SmartIntentAction.REPLAY_LAST_MEDIA
+            CommandCategory.REPLAY_LAST_FILE -> SmartIntentAction.REPLAY_LAST_FILE
+            else -> SmartIntentAction.SYSTEM_COMMAND
+        }
+        return SmartIntentExtraction(
+            actionIntent = action,
+            coreQuery = parsed.target,
+            fileTypeHint = parsed.fileTypeHint,
+            qualityModifiers = parsed.qualityModifiers,
+            parsedCommand = parsed
+        )
+    }
+
+    private fun parseNormalizedInternal(
+        raw: String,
+        normalizedInput: String,
+        customAliases: List<CustomAliasEntity>,
+        speechConfidence: Float,
+        wakePhrase: String
+    ): ParsedCommand {
+        if (raw.isEmpty() || normalizedInput.isEmpty()) {
             return ParsedCommand(CommandCategory.UNKNOWN_COMMAND, raw, confidence = 0f)
         }
 
-        val normalizedFull = normalizeInput(raw)
         val normalizedWake = normalizeInput(wakePhrase)
-        val normalized = stripLeadingWakePhrase(normalizedFull, normalizedWake)
+        val normalized = stripLeadingWakePhrase(normalizedInput, normalizedWake)
 
         if (normalized.isEmpty()) {
             return ParsedCommand(
@@ -198,8 +335,12 @@ class NaturalLanguageCommandEngine {
             return ParsedCommand(CommandCategory.VOICE_TYPING, raw, confidence = confidenceScore(0.92f, speechConfidence))
         }
 
-        // 5. PDF Smart Reader commands (ordered before generic APP_OPEN)
+        // 4b. Session quick replay / reopen ("Wahi PDF dobara kholo", "Last song phir se chalao")
+        parseReplayCommand(normalized, raw, speechConfidence)?.let { return it }
+
+        // 5. PDF Smart Reader & Local File Manager commands (ordered before generic APP_OPEN)
         parsePdfCommand(normalized, raw, speechConfidence)?.let { return it }
+        parseLocalFileCommand(normalized, raw, speechConfidence)?.let { return it }
 
         // 6. Volume controls
         if (matchesAny(
@@ -327,32 +468,112 @@ class NaturalLanguageCommandEngine {
         if (normalized.contains("pdf") || normalized.contains("पीडीएफ")) {
             val isRead = matchesAny(normalized, listOf("padho", "sunao", "पढ़ो", "सुनाओ")) ||
                 Regex("""\bread\b""").containsMatchIn(normalized)
-            val isOpen = matchesAny(normalized, listOf("kholo", "open", "chalu", "खोलो", "ओपन"))
-            val targetName = stripTokens(
-                normalized,
-                listOf(
-                    "pdf", "पीडीएफ", "reader", "file", "files", "kholo", "open", "karo", "padho",
-                    "read", "sunao", "meri", "mera", "my", "please", "खोलो", "पढ़ो", "करो", "the"
+            val isOpen = matchesAny(normalized, listOf("kholo", "open", "chalu", "खोलो", "ओपन", "dikhao"))
+            val (coreQuery, modifiers) = FuzzyPhoneticMatcher.stripConversationalFillersAndExtractModifiers(
+                normalizedInput = normalized,
+                extraStopTokens = listOf(
+                    "pdf", "पीडीएफ", "reader", "file", "files", "karo", "padho",
+                    "read", "sunao", "meri", "mera", "mere", "my", "खोलो", "पढ़ो", "करो", "the", "mein", "me"
                 )
+            )
+            val hasFileManagerHint = matchesAny(
+                normalized,
+                listOf("file manager", "downloads", "documents", "phone me", "phone mein", "storage")
             )
             if (isRead) {
                 return ParsedCommand(
                     category = CommandCategory.PDF_READ,
                     rawText = raw,
-                    target = targetName,
-                    confidence = confidenceScore(0.92f, speechConfidence)
+                    target = coreQuery,
+                    confidence = confidenceScore(0.92f, speechConfidence),
+                    qualityModifiers = modifiers,
+                    fileTypeHint = "PDF"
                 )
             }
-            if (isOpen || targetName.isNotEmpty()) {
+            if (hasFileManagerHint && coreQuery.isNotEmpty()) {
+                return ParsedCommand(
+                    category = CommandCategory.LOCAL_FILE_OPEN,
+                    rawText = raw,
+                    target = coreQuery,
+                    confidence = confidenceScore(0.94f, speechConfidence),
+                    qualityModifiers = modifiers,
+                    fileTypeHint = "PDF"
+                )
+            }
+            if (isOpen || coreQuery.isNotEmpty()) {
                 return ParsedCommand(
                     category = CommandCategory.PDF_OPEN,
                     rawText = raw,
-                    target = targetName,
-                    confidence = confidenceScore(0.91f, speechConfidence)
+                    target = coreQuery,
+                    confidence = confidenceScore(0.91f, speechConfidence),
+                    qualityModifiers = modifiers,
+                    fileTypeHint = "PDF"
                 )
             }
         }
         return null
+    }
+
+    private fun parseReplayCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {
+        val hasReplayWord = matchesAny(
+            normalized,
+            listOf("dobara", "reopen", "replay", "again", "phir se", "fir se", "wahi", "same")
+        )
+        if (!hasReplayWord) return null
+
+        if (matchesAny(normalized, listOf("pdf", "file", "notes", "document", "doc", "पीडीएफ"))) {
+            return ParsedCommand(
+                category = CommandCategory.REPLAY_LAST_FILE,
+                rawText = raw,
+                confidence = confidenceScore(0.95f, speechConfidence),
+                fileTypeHint = if (normalized.contains("pdf")) "PDF" else ""
+            )
+        }
+        if (matchesAny(normalized, listOf("song", "gana", "gaana", "video", "youtube", "music", "track", "गाना"))) {
+            return ParsedCommand(
+                category = CommandCategory.REPLAY_LAST_MEDIA,
+                rawText = raw,
+                confidence = confidenceScore(0.95f, speechConfidence)
+            )
+        }
+        return null
+    }
+
+    private fun parseLocalFileCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {
+        val fileTypeHint = when {
+            normalized.contains("pdf") || normalized.contains("पीडीएफ") -> "PDF"
+            matchesAny(normalized, listOf("notes", "document", "docx", "doc ", "txt", "assignment", "chapter", "syllabus")) -> "DOC"
+            matchesAny(normalized, listOf("mp3", "audio file", "recording")) -> "AUDIO"
+            matchesAny(normalized, listOf("photo", "image", "jpg", "png", "screenshot")) -> "IMAGE"
+            matchesAny(normalized, listOf("file manager", "file ", "files ")) -> "ANY"
+            else -> ""
+        }
+        if (fileTypeHint.isEmpty()) return null
+
+        val hasAction = matchesAny(
+            normalized,
+            listOf("kholo", "open", "dikhao", "show", "find", "dhoondo", "search", "chalao", "play", "खोलो", "ओपन")
+        )
+        if (!hasAction) return null
+
+        val (coreQuery, modifiers) = FuzzyPhoneticMatcher.stripConversationalFillersAndExtractModifiers(
+            normalizedInput = normalized,
+            extraStopTokens = listOf(
+                "file", "files", "document", "doc", "docx", "txt", "mp3", "audio",
+                "photo", "image", "jpg", "png", "meri", "mera", "mere", "my",
+                "karo", "find", "dhoondo", "search", "play", "the", "mein", "me", "ka", "ki", "ke"
+            )
+        )
+        if (coreQuery.isEmpty()) return null
+
+        return ParsedCommand(
+            category = CommandCategory.LOCAL_FILE_OPEN,
+            rawText = raw,
+            target = coreQuery,
+            confidence = confidenceScore(0.92f, speechConfidence),
+            qualityModifiers = modifiers,
+            fileTypeHint = fileTypeHint
+        )
     }
 
     private fun parseMediaCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {
@@ -458,14 +679,17 @@ class NaturalLanguageCommandEngine {
     }
 
     private fun parseYouTubeCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {
-        if ((normalized.contains("youtube") || normalized.contains("यूट्यूब")) &&
-            matchesAny(normalized, listOf("search", "chalao", "play", "video", "dekho", "सर्च", "चलाओ"))
-        ) {
-            val query = stripTokens(
+        if ((normalized.contains("youtube") || normalized.contains("यूट्यूब") || normalized.contains("newpipe")) &&
+            matchesAny(
                 normalized,
-                listOf(
-                    "youtube", "यूट्यूब", "par", "pe", "on", "mein", "me", "search", "karo",
-                    "chalao", "play", "dekho", "video", "सर्च", "करो", "चलाओ", "पर"
+                listOf("search", "chalao", "chalaye", "play", "video", "dekho", "sunao", "song", "gana", "gaana", "सर्च", "चलाओ")
+            )
+        ) {
+            val (query, modifiers) = FuzzyPhoneticMatcher.stripConversationalFillersAndExtractModifiers(
+                normalizedInput = normalized,
+                extraStopTokens = listOf(
+                    "youtube", "यूट्यूब", "newpipe", "par", "pe", "on", "mein", "me", "search", "karo",
+                    "play", "dekho", "sunao", "सर्च", "करो", "चलाओ", "पर"
                 )
             )
             if (query.isNotEmpty()) {
@@ -473,7 +697,8 @@ class NaturalLanguageCommandEngine {
                     category = CommandCategory.YOUTUBE_SEARCH,
                     rawText = raw,
                     target = query,
-                    confidence = confidenceScore(0.94f, speechConfidence)
+                    confidence = confidenceScore(0.94f, speechConfidence),
+                    qualityModifiers = modifiers
                 )
             }
         }
@@ -524,7 +749,7 @@ class NaturalLanguageCommandEngine {
         )
         if (cleaned.isEmpty()) return null
 
-        val mapped = appAliases[cleaned] ?: appAliases.entries.firstOrNull { cleaned.contains(it.key) }?.value ?: cleaned
+        val mapped = resolveAppAlias(cleaned)
         return ParsedCommand(
             category = CommandCategory.APP_OPEN,
             rawText = raw,
@@ -548,13 +773,22 @@ class NaturalLanguageCommandEngine {
             listOf("close", "band", "karo", "exit", "kill", "app", "application", "please", "बंद", "करो", "the")
         )
         if (cleaned.isEmpty()) return null
-        val mapped = appAliases[cleaned] ?: appAliases.entries.firstOrNull { cleaned.contains(it.key) }?.value ?: cleaned
+        val mapped = resolveAppAlias(cleaned)
         return ParsedCommand(
             category = CommandCategory.APP_CLOSE,
             rawText = raw,
             target = mapped,
             confidence = confidenceScore(0.90f, speechConfidence)
         )
+    }
+
+    private fun resolveAppAlias(cleaned: String): String {
+        appAliases[cleaned]?.let { return it }
+        appAliases.entries.firstOrNull { cleaned.contains(it.key) }?.let { return it.value }
+        val rewritten = FuzzyPhoneticMatcher.applyPhoneticAndFuzzyRewrite(cleaned)
+        appAliases[rewritten]?.let { return it }
+        appAliases.entries.firstOrNull { rewritten.contains(it.key) }?.let { return it.value }
+        return rewritten.ifBlank { cleaned }
     }
 
     private fun parseDialCallCommand(normalized: String, raw: String, speechConfidence: Float): ParsedCommand? {

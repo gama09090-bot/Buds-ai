@@ -57,6 +57,9 @@
             <data android:scheme="https" />
         </intent>
         <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="org.schabi.newpipe" />
+        <package android:name="org.schabi.newpipe.debug" />
+        <package android:name="com.google.android.youtube" />
     </queries>
 
     <application
@@ -195,6 +198,15 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Official Shizuku Provider for modern UserService binder handshakes (optional) -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
     </application>
 

@@ -10,6 +10,7 @@ enum class MicrophoneRecordingState {
     TRANSITIONING_TO_COMMAND,
     CAPTURING_COMMAND,
     PROCESSING_RESPONSE,
+    AWAITING_CONFIRMATION,
     ERROR
 }
 
@@ -41,6 +42,11 @@ sealed interface MicrophoneTransitionEvent {
         val wakePhrase: String
     ) : MicrophoneTransitionEvent
     data object CommandCaptured : MicrophoneTransitionEvent
+    data class EnterConfirmation(val promptSummary: String) : MicrophoneTransitionEvent
+    data object ConfirmationApproved : MicrophoneTransitionEvent
+    data class ConfirmationNextCandidate(val promptSummary: String) : MicrophoneTransitionEvent
+    data object ConfirmationCancelled : MicrophoneTransitionEvent
+    data object ConfirmationTimedOut : MicrophoneTransitionEvent
     data class ResumeWakeWord(val wakePhrase: String) : MicrophoneTransitionEvent
     data object PauseListening : MicrophoneTransitionEvent
     data object CommandCaptureTimedOut : MicrophoneTransitionEvent
@@ -162,6 +168,90 @@ object MicrophoneStateMachine {
                     snapshot = next,
                     shouldUpdateNotification = current.isForegroundPromoted
                 )
+            }
+
+            is MicrophoneTransitionEvent.EnterConfirmation -> {
+                val summary = event.promptSummary.trim().ifBlank { "Confirm action before opening" }
+                val next = current.copy(
+                    state = MicrophoneRecordingState.AWAITING_CONFIRMATION,
+                    statusMessage = summary,
+                    lastError = null,
+                    updatedAtMs = nowMs
+                )
+                MicrophoneTransitionDecision(
+                    snapshot = next,
+                    shouldUpdateNotification = current.isForegroundPromoted,
+                    shouldReleaseWakeMic = true
+                )
+            }
+
+            is MicrophoneTransitionEvent.ConfirmationNextCandidate -> {
+                if (current.state != MicrophoneRecordingState.AWAITING_CONFIRMATION) {
+                    return MicrophoneTransitionDecision(snapshot = current, accepted = false)
+                }
+                val summary = event.promptSummary.trim().ifBlank { "Showing next match for confirmation" }
+                val next = current.copy(
+                    state = MicrophoneRecordingState.AWAITING_CONFIRMATION,
+                    statusMessage = summary,
+                    lastError = null,
+                    updatedAtMs = nowMs
+                )
+                MicrophoneTransitionDecision(
+                    snapshot = next,
+                    shouldUpdateNotification = current.isForegroundPromoted
+                )
+            }
+
+            MicrophoneTransitionEvent.ConfirmationApproved -> {
+                if (current.state != MicrophoneRecordingState.AWAITING_CONFIRMATION) {
+                    return MicrophoneTransitionDecision(snapshot = current, accepted = false)
+                }
+                val next = current.copy(
+                    state = MicrophoneRecordingState.PROCESSING_RESPONSE,
+                    statusMessage = "Confirmed — executing action...",
+                    lastError = null,
+                    updatedAtMs = nowMs
+                )
+                MicrophoneTransitionDecision(
+                    snapshot = next,
+                    shouldUpdateNotification = current.isForegroundPromoted
+                )
+            }
+
+            MicrophoneTransitionEvent.ConfirmationCancelled,
+            MicrophoneTransitionEvent.ConfirmationTimedOut -> {
+                if (current.state != MicrophoneRecordingState.AWAITING_CONFIRMATION) {
+                    return MicrophoneTransitionDecision(snapshot = current, accepted = false)
+                }
+                val reason = if (event == MicrophoneTransitionEvent.ConfirmationTimedOut) {
+                    "Confirmation timed out"
+                } else {
+                    "Action cancelled"
+                }
+                if (current.returnToWakeWordAfterCommand) {
+                    val next = current.copy(
+                        state = MicrophoneRecordingState.WAKE_WORD_LISTENING,
+                        statusMessage = "$reason — resumed listening for \"${current.wakePhrase}\".",
+                        lastError = null,
+                        updatedAtMs = nowMs
+                    )
+                    MicrophoneTransitionDecision(
+                        snapshot = next,
+                        shouldUpdateNotification = current.isForegroundPromoted
+                    )
+                } else {
+                    val next = current.copy(
+                        state = MicrophoneRecordingState.IDLE,
+                        isForegroundPromoted = false,
+                        statusMessage = "$reason. Microphone released.",
+                        lastError = null,
+                        updatedAtMs = nowMs
+                    )
+                    MicrophoneTransitionDecision(
+                        snapshot = next,
+                        shouldStopService = current.isForegroundPromoted
+                    )
+                }
             }
 
             is MicrophoneTransitionEvent.ResumeWakeWord -> {

@@ -42,13 +42,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Refresh
 import com.example.budsai.core.audio.TtsState
 import com.example.budsai.core.permissions.PermissionSnapshot
 import com.example.budsai.core.security.PrivacyGuard
+import com.example.budsai.core.system.ShizukuAutoUnlockReport
+import com.example.budsai.core.system.ShizukuState
 import com.example.budsai.data.database.CustomAliasEntity
 import com.example.budsai.data.preferences.AppThemeMode
+import com.example.budsai.data.preferences.PreferredVideoPlayer
 import com.example.budsai.data.preferences.UserSettings
 import com.example.budsai.data.preferences.VoiceLanguageMode
+import com.example.budsai.services.AssistantIntegrationState
+import com.example.budsai.ui.components.AllPermissionsSetupWizardCard
 import com.example.budsai.ui.components.GlassSurfaceCard
 import com.example.budsai.ui.components.LimitationBanner
 import com.example.ui.theme.AmberNotice
@@ -60,6 +69,7 @@ enum class SettingsTab(val label: String) {
     PRIVACY("Privacy")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsAndPermissionsScreen(
     selectedTab: SettingsTab,
@@ -82,14 +92,30 @@ fun SettingsAndPermissionsScreen(
     onDeleteAlias: (Long) -> Unit,
     onRequestCorePermissions: () -> Unit,
     onRequestMicPermission: () -> Unit,
+    onRequestNotificationsPermission: () -> Unit = {},
     onRequestBluetoothPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onOpenMediaAudioSettings: () -> Unit = {},
+    onRequestBatteryOptimizationExempt: () -> Unit = {},
     onOpenKeyboardSettings: () -> Unit,
     onOpenAssistantSettings: () -> Unit,
+    onLaunchAssistantOverlay: () -> Unit = {},
+    shizukuState: ShizukuState = ShizukuState(),
+    shizukuUnlockReport: ShizukuAutoUnlockReport? = null,
+    assistantState: AssistantIntegrationState = AssistantIntegrationState(),
+    onAuthorizeShizuku: () -> Unit = {},
+    onOpenShizukuApp: () -> Unit = {},
+    onRunShizukuAutoUnlock: () -> Unit = {},
     onOpenAppSettings: () -> Unit,
     onTogglePrivacyMode: (Boolean) -> Unit,
     onClearAllData: () -> Unit,
-    onDismissCrashReport: () -> Unit
+    onDismissCrashReport: () -> Unit,
+    indexedLocalFilesCount: Int = 0,
+    onAlwaysAskBeforeOpeningChange: (Boolean) -> Unit = {},
+    onPreferredVideoPlayerChange: (PreferredVideoPlayer) -> Unit = {},
+    onOpenPdfInBuiltInReaderChange: (Boolean) -> Unit = {},
+    onGrantStudyFolder: () -> Unit = {},
+    onReindexLocalFiles: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var newAliasPhrase by rememberSaveable { mutableStateOf("") }
@@ -238,6 +264,77 @@ fun SettingsAndPermissionsScreen(
                     }
                 }
 
+                // Smart Discovery, Confirmation Gate & Study Storage (SAF)
+                item {
+                    GlassSurfaceCard(highlightAccent = true) {
+                        Text(
+                            text = "Smart Discovery, Confirmation & Study Storage",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        SettingSwitchRow(
+                            title = "Always Ask Before Opening / Playing",
+                            subtitle = "Speaks the best YouTube, PDF, or app match and waits for Haan / Next / Cancel before opening",
+                            checked = settings.alwaysAskBeforeOpening,
+                            onCheckedChange = onAlwaysAskBeforeOpeningChange
+                        )
+                        SettingSwitchRow(
+                            title = "Open PDFs in Built-in Smart Reader",
+                            subtitle = "ON opens matched PDFs inside BUDS AI Reader with voice read-aloud; OFF uses Android's external PDF viewer",
+                            checked = settings.openPdfInBuiltInReader,
+                            onCheckedChange = onOpenPdfInBuiltInReaderChange
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("Preferred Video Player", style = MaterialTheme.typography.labelLarge)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PreferredVideoPlayer.entries.forEach { player ->
+                                FilterChip(
+                                    selected = settings.preferredVideoPlayer == player,
+                                    onClick = { onPreferredVideoPlayerChange(player) },
+                                    label = { Text(player.label) },
+                                    modifier = Modifier.testTag("settings_video_player_${player.name.lowercase()}")
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Smart Storage Access (SAF): ${settings.studyFolderUris.size} study folder(s) • $indexedLocalFilesCount local files indexed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onGrantStudyFolder,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_grant_study_folder_btn"),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Grant Study Folder")
+                            }
+                            OutlinedButton(
+                                onClick = onReindexLocalFiles,
+                                modifier = Modifier.testTag("settings_reindex_files_btn"),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Re-Index")
+                            }
+                        }
+                    }
+                }
+
                 // Custom Hindi / Hinglish / English Command Aliases
                 item {
                     GlassSurfaceCard {
@@ -326,64 +423,24 @@ fun SettingsAndPermissionsScreen(
 
             SettingsTab.PERMISSIONS -> {
                 item {
-                    GlassSurfaceCard(highlightAccent = !permissions.recordAudioGranted) {
-                        Text(
-                            text = "Core Permissions (${permissions.grantedCoreCount}/3 Granted)",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "BUDS AI requests only permissions strictly required for features you use. Zero Accessibility, zero Root, zero broad storage access.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = onRequestCorePermissions,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("request_all_core_perms_btn")
-                            ) {
-                                Text("Grant Core")
-                            }
-                            OutlinedButton(
-                                onClick = onOpenAppSettings,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("App Settings")
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    PermissionRowCard(
-                        title = "Microphone (RECORD_AUDIO)",
-                        purpose = "Needed for voice commands and the built-in BUDS AI Voice Keyboard.",
-                        granted = permissions.recordAudioGranted,
-                        actionLabel = "Grant Mic",
-                        onAction = onRequestMicPermission
-                    )
-                }
-
-                item {
-                    PermissionRowCard(
-                        title = "Nearby Bluetooth Devices (BLUETOOTH_CONNECT)",
-                        purpose = "Reads connected Bluetooth earbuds name and routes audio cleanly on Android 12+.",
-                        granted = permissions.bluetoothConnectGranted,
-                        actionLabel = "Grant Bluetooth",
-                        onAction = onRequestBluetoothPermission
-                    )
-                }
-
-                item {
-                    PermissionRowCard(
-                        title = "Notification Access (Optional Special Access)",
-                        purpose = "Allows reading WhatsApp/SMS notifications aloud and official RemoteInput replies.",
-                        granted = permissions.notificationAccessEnabled,
-                        actionLabel = "Open Settings",
-                        onAction = onOpenNotificationSettings
+                    AllPermissionsSetupWizardCard(
+                        permissions = permissions,
+                        shizukuState = shizukuState,
+                        shizukuUnlockReport = shizukuUnlockReport,
+                        assistantState = assistantState,
+                        onRequestCorePermissions = onRequestCorePermissions,
+                        onRequestMicPermission = onRequestMicPermission,
+                        onRequestNotificationsPermission = onRequestNotificationsPermission,
+                        onOpenNotificationListenerSettings = onOpenNotificationSettings,
+                        onRequestBluetoothPermission = onRequestBluetoothPermission,
+                        onOpenMediaAudioSettings = onOpenMediaAudioSettings,
+                        onRequestBatteryOptimizationExempt = onRequestBatteryOptimizationExempt,
+                        onRequestDefaultAssistantRole = onOpenAssistantSettings,
+                        onLaunchAssistantOverlay = onLaunchAssistantOverlay,
+                        onAuthorizeShizuku = onAuthorizeShizuku,
+                        onOpenShizukuApp = onOpenShizukuApp,
+                        onRunShizukuAutoUnlock = onRunShizukuAutoUnlock,
+                        onOpenAppSettings = onOpenAppSettings
                     )
                 }
 
@@ -394,16 +451,6 @@ fun SettingsAndPermissionsScreen(
                         granted = permissions.voiceKeyboardEnabled,
                         actionLabel = "Enable IME",
                         onAction = onOpenKeyboardSettings
-                    )
-                }
-
-                item {
-                    PermissionRowCard(
-                        title = "Default Digital Assistant Role (Optional)",
-                        purpose = "Allows launching BUDS AI from Android's system assistant gesture or headset trigger.",
-                        granted = permissions.isDefaultAssistant,
-                        actionLabel = "Assistant Role",
-                        onAction = onOpenAssistantSettings
                     )
                 }
             }

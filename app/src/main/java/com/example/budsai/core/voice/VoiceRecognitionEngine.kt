@@ -30,6 +30,7 @@ data class SpeechRecognitionState(
     val isReadyForSpeech: Boolean = false,
     val partialTranscript: String = "",
     val finalTranscript: String = "",
+    val topCandidates: List<String> = emptyList(),
     val confidence: Float = 0f,
     val rmsNormalized: Float = 0f,
     val activeLanguage: VoiceLanguageMode = VoiceLanguageMode.HINGLISH,
@@ -42,7 +43,11 @@ data class SpeechRecognitionState(
 
 class VoiceRecognitionEngine(
     private val context: Context,
-    private val onFinalResult: (transcript: String, confidence: Float, language: VoiceLanguageMode) -> Unit
+    private val onFinalResult: (
+        candidates: List<String>,
+        confidenceScores: FloatArray?,
+        language: VoiceLanguageMode
+    ) -> Unit
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -163,7 +168,7 @@ class VoiceRecognitionEngine(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.localeTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.localeTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
@@ -301,17 +306,22 @@ class VoiceRecognitionEngine(
             override fun onResults(results: Bundle?) {
                 cancelTimeout()
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.take(5)
+                    .orEmpty()
                 val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
-                val transcript = matches?.firstOrNull()?.trim().orEmpty()
+                val transcript = matches.firstOrNull().orEmpty()
                 val confidence = scores?.firstOrNull()?.takeIf { it in 0f..1f } ?: if (transcript.isNotEmpty()) 0.85f else 0f
 
                 releaseRecognizerInternal()
 
-                if (transcript.isBlank()) {
+                if (matches.isEmpty()) {
                     _state.value = _state.value.copy(
                         isListening = false,
                         isReadyForSpeech = false,
                         rmsNormalized = 0f,
+                        topCandidates = emptyList(),
                         lastError = "No speech detected. Try again closer to your earbuds mic.",
                         statusMessage = "Empty speech result"
                     )
@@ -324,11 +334,12 @@ class VoiceRecognitionEngine(
                     rmsNormalized = 0f,
                     partialTranscript = transcript,
                     finalTranscript = transcript,
+                    topCandidates = matches,
                     confidence = confidence,
                     lastError = null,
-                    statusMessage = "Recognized (${(confidence * 100).toInt()}%)"
+                    statusMessage = "Recognized (${matches.size} candidates • ${(confidence * 100).toInt()}%)"
                 )
-                onFinalResult(transcript, confidence, language)
+                onFinalResult(matches, scores, language)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {

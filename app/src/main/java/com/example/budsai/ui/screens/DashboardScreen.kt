@@ -72,6 +72,7 @@ import com.example.budsai.core.bluetooth.BluetoothAudioState
 import com.example.budsai.core.bluetooth.EarbudBondStatus
 import com.example.budsai.core.bluetooth.EarbudsBluetoothState
 import com.example.budsai.core.command.PendingDialogState
+import com.example.budsai.core.command.PreActionConfirmationUiState
 import com.example.budsai.core.permissions.PermissionSnapshot
 import com.example.budsai.core.voice.SpeechRecognitionMode
 import com.example.budsai.core.voice.SpeechRecognitionState
@@ -83,6 +84,8 @@ import com.example.budsai.ui.components.AcousticMicOrb
 import com.example.budsai.ui.components.DynamicVoiceWaveform
 import com.example.budsai.ui.components.GlassSurfaceCard
 import com.example.budsai.ui.components.LimitationBanner
+import com.example.budsai.ui.components.PreActionConfirmationCard
+import com.example.budsai.ui.components.SmartStorageAccessBanner
 import com.example.budsai.ui.components.StatusPill
 import com.example.budsai.viewmodel.AssistantUiState
 import com.example.budsai.viewmodel.WakeActivationStage
@@ -90,17 +93,17 @@ import com.example.ui.theme.AmberNotice
 import com.example.ui.theme.EmeraldPulse
 
 private val SampleQuickCommands = listOf(
+    "Tamma Tamma song YouTube par chalaye",
+    "Zoology PDF open karo",
+    "Wahi PDF dobara kholo",
+    "Last song phir se chalao",
     "Hey Gamma, open YouTube",
-    "What time is it?",
     "WhatsApp kholo",
     "Agla song chalao",
     "Volume kam karo",
-    "Papa ka message padho",
-    "Message bhejo",
+    "What time is it?",
     "Meri PDF files ke naam batao",
-    "Google par Rajasthan history search karo",
-    "Bluetooth status",
-    "Settings kholo"
+    "Bluetooth status"
 )
 
 @Composable
@@ -125,7 +128,16 @@ fun DashboardScreen(
     onToggleEarbudsScan: () -> Unit,
     onPairEarbud: (String) -> Unit,
     onOpenBluetoothSettings: () -> Unit,
-    onNavigateTo: (String) -> Unit
+    onNavigateTo: (String) -> Unit,
+    pendingConfirmation: PreActionConfirmationUiState? = null,
+    missingFileQuery: String? = null,
+    indexedLocalFilesCount: Int = 0,
+    onApprovePendingAction: () -> Unit = {},
+    onNextPendingAction: () -> Unit = {},
+    onCancelPendingAction: () -> Unit = {},
+    onGrantStudyFolder: () -> Unit = {},
+    onReindexLocalFiles: () -> Unit = {},
+    onDismissMissingFileBanner: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var typedCommand by rememberSaveable { mutableStateOf("") }
@@ -419,6 +431,31 @@ fun DashboardScreen(
                         LimitationBanner(text = note)
                     }
                 }
+            }
+        }
+
+        // Mandatory Pre-Action Permission & Confirmation Gate Card
+        if (pendingConfirmation != null) {
+            item {
+                PreActionConfirmationCard(
+                    confirmation = pendingConfirmation,
+                    onApprove = onApprovePendingAction,
+                    onNextMatch = onNextPendingAction,
+                    onCancel = onCancelPendingAction
+                )
+            }
+        }
+
+        // Smart Storage Access SAF Wizard Banner (when a requested local PDF isn't found)
+        if (!missingFileQuery.isNullOrBlank()) {
+            item {
+                SmartStorageAccessBanner(
+                    missingQuery = missingFileQuery,
+                    indexedFilesCount = indexedLocalFilesCount,
+                    onGrantStudyFolder = onGrantStudyFolder,
+                    onReindexNow = onReindexLocalFiles,
+                    onDismiss = onDismissMissingFileBanner
+                )
             }
         }
 

@@ -10,12 +10,16 @@ import com.example.budsai.core.language.LanguageManager
 import com.example.budsai.core.permissions.PermissionManager
 import com.example.budsai.core.security.CrashGuard
 import com.example.budsai.core.system.DevicePowerMonitor
+import com.example.budsai.core.system.ShizukuCommandRunner
 import com.example.budsai.core.system.ShizukuSystemBridge
 import com.example.budsai.data.database.BudsAiDatabase
 import com.example.budsai.data.preferences.BudsAiPreferences
 import com.example.budsai.data.repositories.BudsAiRepository
 import com.example.budsai.features.applications.AppLauncherEngine
+import com.example.budsai.features.files.LocalSmartFileIndexer
 import com.example.budsai.features.media.MediaAndSearchEngine
+import com.example.budsai.features.media.SmartPlaybackExecutor
+import com.example.budsai.features.media.YouTubeSmartSearchEngine
 import com.example.budsai.features.pdf.PdfSmartReaderEngine
 
 class BudsAiApplication : Application() {
@@ -50,6 +54,14 @@ class BudsAiApplication : Application() {
         private set
     lateinit var shizukuBridge: ShizukuSystemBridge
         private set
+    lateinit var youTubeSmartSearchEngine: YouTubeSmartSearchEngine
+        private set
+    lateinit var localSmartFileIndexer: LocalSmartFileIndexer
+        private set
+    lateinit var shizukuCommandRunner: ShizukuCommandRunner
+        private set
+    lateinit var smartPlaybackExecutor: SmartPlaybackExecutor
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -70,6 +82,15 @@ class BudsAiApplication : Application() {
         pdfSmartReaderEngine = PdfSmartReaderEngine(this)
         devicePowerMonitor = DevicePowerMonitor(this)
         shizukuBridge = ShizukuSystemBridge(this)
+        youTubeSmartSearchEngine = YouTubeSmartSearchEngine()
+        localSmartFileIndexer = LocalSmartFileIndexer(this)
+        shizukuCommandRunner = ShizukuCommandRunner(this)
+        smartPlaybackExecutor = SmartPlaybackExecutor(
+            context = this,
+            bluetoothAudioManager = bluetoothAudioManager,
+            shizukuCommandRunner = shizukuCommandRunner,
+            appLauncherEngine = appLauncherEngine
+        )
     }
 
     override fun onTerminate() {
@@ -78,6 +99,7 @@ class BudsAiApplication : Application() {
         bluetoothAudioManager.stopMonitoring()
         devicePowerMonitor.stopMonitoring()
         shizukuBridge.stopMonitoring()
+        shizukuCommandRunner.stopMonitoring()
         audioTtsEngine.shutdown()
         languageManager.shutdown()
     }

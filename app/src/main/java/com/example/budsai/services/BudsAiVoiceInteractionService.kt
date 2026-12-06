@@ -613,14 +613,17 @@ class BudsAiVoiceInteractionSession(context: Context) : VoiceInteractionSession(
                 isListening = false
                 updateSpeakButton(listening = false)
                 budsApp?.bluetoothAudioManager?.releaseBluetoothMicRouting()
-                val spoken = results
+                val rawCandidates = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.distinct()
+                    ?.take(5)
                     .orEmpty()
+                val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
                 cleanupRecognizer()
-                if (spoken.isNotEmpty()) {
-                    executeVoiceCommand(spoken)
+                if (rawCandidates.isNotEmpty()) {
+                    executeVoiceCandidates(rawCandidates, scores)
                 } else {
                     updateStatus("No speech heard — tap Speak to try again.")
                 }
@@ -636,7 +639,7 @@ class BudsAiVoiceInteractionSession(context: Context) : VoiceInteractionSession(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, hasOnDevice)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
         }
 
         runCatching {
@@ -650,16 +653,26 @@ class BudsAiVoiceInteractionSession(context: Context) : VoiceInteractionSession(
     }
 
     private fun executeVoiceCommand(rawText: String) {
+        executeVoiceCandidates(listOf(rawText), null)
+    }
+
+    private fun executeVoiceCandidates(candidates: List<String>, confidenceScores: FloatArray?) {
+        val primaryRaw = candidates.firstOrNull().orEmpty()
         val app = budsApp
         if (app == null) {
-            openFullBudsAi(pendingCommand = rawText)
+            openFullBudsAi(pendingCommand = primaryRaw)
             return
         }
+
+        val parsed = app.commandEngine.parseBestCandidate(
+            candidates = candidates,
+            confidenceScores = confidenceScores
+        )
+        val rawText = parsed.rawText.ifBlank { primaryRaw }
 
         transcriptTextView?.visibility = View.VISIBLE
         transcriptTextView?.text = "\"$rawText\""
 
-        val parsed = app.commandEngine.parse(rawText)
         val decision = LockScreenCommandPolicy.evaluate(parsed, isKeyguardLockedNow)
         val langMode = app.languageManager.state.value.activeLanguage
 

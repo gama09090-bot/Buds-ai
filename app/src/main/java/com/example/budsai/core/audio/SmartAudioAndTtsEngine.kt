@@ -74,13 +74,17 @@ class SmartAudioAndTtsEngine(
                     override fun onError(utteranceId: String?) {
                         _state.value = _state.value.copy(isSpeaking = false)
                         abandonAudioFocus()
+                        val callback = onUtteranceCompleted
                         onUtteranceCompleted = null
+                        callback?.invoke()
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
                         _state.value = _state.value.copy(isSpeaking = false)
                         abandonAudioFocus()
+                        val callback = onUtteranceCompleted
                         onUtteranceCompleted = null
+                        callback?.invoke()
                     }
                 })
 

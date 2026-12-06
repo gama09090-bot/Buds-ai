@@ -59,6 +59,7 @@ fun SystemPowerReadinessCard(
     onAuthorizeShizuku: () -> Unit,
     onOpenShizukuApp: () -> Unit,
     onApplyShizukuBackgroundRelief: () -> Unit,
+    onRunShizukuAutoUnlock: () -> Unit = onApplyShizukuBackgroundRelief,
     onToggleShizukuAppClose: (Boolean) -> Unit,
     onToggleShizukuDirectCall: (Boolean) -> Unit
 ) {
@@ -324,13 +325,22 @@ fun SystemPowerReadinessCard(
                 }
                 ShizukuStatus.AUTHORIZED -> {
                     Button(
+                        onClick = onRunShizukuAutoUnlock,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("shizuku_auto_unlock_all_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Auto-Unlock All")
+                    }
+                    OutlinedButton(
                         onClick = onApplyShizukuBackgroundRelief,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("shizuku_bg_relief_button"),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Apply BG AppOps Relief")
+                        Text("BG AppOps Only")
                     }
                 }
                 ShizukuStatus.SERVICE_STOPPED, ShizukuStatus.NOT_INSTALLED -> {

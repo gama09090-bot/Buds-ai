@@ -1,12 +1,14 @@
 package com.example.budsai.core.system
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.IBinder
+import android.os.Build
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import com.example.budsai.services.BudsAiNotificationListenerService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +37,20 @@ data class ShizukuState(
 data class ShizukuCommandOutcome(
     val success: Boolean,
     val message: String,
+    val usedShizuku: Boolean
+)
+
+data class ShizukuUnlockStep(
+    val label: String,
+    val serviceName: String,
+    val args: List<String>
+)
+
+data class ShizukuAutoUnlockReport(
+    val succeededCount: Int,
+    val totalAttempted: Int,
+    val summary: String,
+    val stepResults: List<Pair<String, Boolean>>,
     val usedShizuku: Boolean
 )
 
@@ -194,6 +210,70 @@ class ShizukuSystemBridge(context: Context) {
     }
 
     /**
+     * Optional Shizuku Auto-Permission & Background Unlocker.
+     *
+     * Executes `pm grant` (runtime mic, Bluetooth, notification permissions), `appops`
+     * (unrestricted background & foreground service ops), `deviceidle` Doze whitelist, and
+     * `notification allow_listener` strictly scoped to BUDS AI's own package via Shizuku binder.
+     * Gracefully degrades with clear guidance when Shizuku is unavailable or not yet authorized.
+     */
+    fun runAutoPermissionAndBackgroundUnlock(): ShizukuAutoUnlockReport {
+        val current = refreshStatus()
+        if (!current.isAuthorized) {
+            val guidance = when (current.status) {
+                ShizukuStatus.PERMISSION_REQUIRED ->
+                    "Shizuku is running — tap Authorize Shizuku first, or use the manual Setup Wizard buttons below."
+                ShizukuStatus.SERVICE_STOPPED ->
+                    "Start Shizuku via Wireless Debugging first, or grant permissions manually in the Setup Wizard below."
+                else ->
+                    "Shizuku is optional and not installed — use the standard Android Setup Wizard buttons below."
+            }
+            refreshStatus(actionNote = guidance)
+            return ShizukuAutoUnlockReport(
+                succeededCount = 0,
+                totalAttempted = 0,
+                summary = guidance,
+                stepResults = emptyList(),
+                usedShizuku = false
+            )
+        }
+
+        val pkg = appContext.packageName
+        val listenerComponent = "$pkg/${BudsAiNotificationListenerService::class.java.name}"
+        val plan = buildAutoUnlockPlan(
+            packageName = pkg,
+            notificationListenerComponent = listenerComponent,
+            sdkInt = Build.VERSION.SDK_INT
+        )
+
+        val stepResults = plan.map { step ->
+            val ok = runShellCommandViaService(
+                serviceName = step.serviceName,
+                args = step.args.toTypedArray()
+            )
+            step.label to ok
+        }
+        val succeeded = stepResults.count { it.second }
+        val total = stepResults.size
+        val summary = when {
+            succeeded == total && total > 0 ->
+                "Shizuku Auto-Unlock completed ($succeeded/$total): runtime permissions, Notification Listener, AppOps & Doze exemption applied."
+            succeeded > 0 ->
+                "Shizuku Auto-Unlock applied $succeeded/$total steps. Complete any remaining item in the Setup Wizard below."
+            else ->
+                "This ROM restricted Shizuku shell binder calls — please complete permissions using the standard Android buttons below."
+        }
+        refreshStatus(actionNote = summary)
+        return ShizukuAutoUnlockReport(
+            succeededCount = succeeded,
+            totalAttempted = total,
+            summary = summary,
+            stepResults = stepResults,
+            usedShizuku = true
+        )
+    }
+
+    /**
      * Safely force-stops a user-requested third-party application via Shizuku's ActivityManager
      * shell binder when explicitly permitted. Protected system/critical packages are always blocked.
      */
@@ -334,6 +414,73 @@ class ShizukuSystemBridge(context: Context) {
             return PROTECTED_PREFIXES.none { prefix ->
                 clean == prefix || clean.startsWith("$prefix.")
             }
+        }
+
+        /**
+         * Builds the deterministic, strictly self-scoped Shizuku auto-permission & background
+         * unlock plan for BUDS AI (`pm grant`, `appops`, `deviceidle`, and `notification`).
+         */
+        fun buildAutoUnlockPlan(
+            packageName: String,
+            notificationListenerComponent: String,
+            sdkInt: Int
+        ): List<ShizukuUnlockStep> {
+            val cleanPkg = packageName.trim()
+            if (cleanPkg.isBlank()) return emptyList()
+
+            val steps = mutableListOf<ShizukuUnlockStep>()
+            steps += ShizukuUnlockStep(
+                label = "Grant Microphone (RECORD_AUDIO)",
+                serviceName = "package",
+                args = listOf("grant", cleanPkg, Manifest.permission.RECORD_AUDIO)
+            )
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+                steps += ShizukuUnlockStep(
+                    label = "Grant Notifications (POST_NOTIFICATIONS)",
+                    serviceName = "package",
+                    args = listOf("grant", cleanPkg, Manifest.permission.POST_NOTIFICATIONS)
+                )
+            }
+            if (sdkInt >= Build.VERSION_CODES.S) {
+                steps += ShizukuUnlockStep(
+                    label = "Grant Bluetooth Connect",
+                    serviceName = "package",
+                    args = listOf("grant", cleanPkg, Manifest.permission.BLUETOOTH_CONNECT)
+                )
+                steps += ShizukuUnlockStep(
+                    label = "Grant Bluetooth Scan",
+                    serviceName = "package",
+                    args = listOf("grant", cleanPkg, Manifest.permission.BLUETOOTH_SCAN)
+                )
+            }
+            steps += ShizukuUnlockStep(
+                label = "AppOps: RUN_ANY_IN_BACKGROUND",
+                serviceName = "appops",
+                args = listOf("set", cleanPkg, "RUN_ANY_IN_BACKGROUND", "allow")
+            )
+            steps += ShizukuUnlockStep(
+                label = "AppOps: RUN_IN_BACKGROUND",
+                serviceName = "appops",
+                args = listOf("set", cleanPkg, "RUN_IN_BACKGROUND", "allow")
+            )
+            steps += ShizukuUnlockStep(
+                label = "AppOps: START_FOREGROUND",
+                serviceName = "appops",
+                args = listOf("set", cleanPkg, "START_FOREGROUND", "allow")
+            )
+            steps += ShizukuUnlockStep(
+                label = "Doze Battery Whitelist",
+                serviceName = "deviceidle",
+                args = listOf("whitelist", "+$cleanPkg")
+            )
+            if (notificationListenerComponent.isNotBlank()) {
+                steps += ShizukuUnlockStep(
+                    label = "Allow Notification Listener",
+                    serviceName = "notification",
+                    args = listOf("allow_listener", notificationListenerComponent)
+                )
+            }
+            return steps
         }
     }
 }

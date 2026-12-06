@@ -239,6 +239,18 @@ class BluetoothAudioManager(context: Context) {
         refreshState()
     }
 
+    /**
+     * Releases Bluetooth SCO / HFP communication routing, restores [AudioManager.MODE_NORMAL],
+     * and pauses ~350ms so paired Bluetooth earbuds cleanly switch back to hi-fi A2DP stereo
+     * mode before launching NewPipe, YouTube, or other media players.
+     */
+    suspend fun prepareCleanA2dpPlaybackHandoff(settleDelayMs: Long = 350L) {
+        releaseBluetoothMicRouting()
+        if (settleDelayMs > 0L) {
+            kotlinx.coroutines.delay(settleDelayMs)
+        }
+    }
+
     fun getPreferredBluetoothCommunicationDevice(): AudioDeviceInfo? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
         return runCatching {

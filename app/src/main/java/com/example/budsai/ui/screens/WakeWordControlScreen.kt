@@ -61,12 +61,15 @@ import androidx.compose.ui.unit.dp
 import com.example.budsai.core.bluetooth.BluetoothAudioState
 import com.example.budsai.core.permissions.PermissionSnapshot
 import com.example.budsai.core.system.DevicePowerState
+import com.example.budsai.core.system.ShizukuPowerState
 import com.example.budsai.core.system.ShizukuState
 import com.example.budsai.core.voice.WakeEngineCapability
 import com.example.budsai.core.voice.WakeEnginePhase
 import com.example.budsai.core.voice.WakeWordEngineState
 import com.example.budsai.core.voice.WakeWordMatcher
 import com.example.budsai.data.preferences.MicrophoneSourcePreference
+import com.example.budsai.data.preferences.PreferredVideoPlayer
+import com.example.budsai.data.preferences.UserSettings
 import com.example.budsai.data.preferences.VoiceLanguageMode
 import com.example.budsai.data.preferences.WakeWordSettings
 import com.example.budsai.services.AssistantIntegrationState
@@ -74,6 +77,7 @@ import com.example.budsai.services.MicrophoneRecordingState
 import com.example.budsai.services.MicrophoneServiceSnapshot
 import com.example.budsai.ui.components.GlassSurfaceCard
 import com.example.budsai.ui.components.LimitationBanner
+import com.example.budsai.ui.components.ShizukuPowerModeCard
 import com.example.budsai.ui.components.StatusPill
 import com.example.budsai.ui.components.SystemPowerReadinessCard
 import com.example.ui.theme.AmberNotice
@@ -118,10 +122,20 @@ fun WakeWordControlScreen(
     onAuthorizeShizuku: () -> Unit,
     onOpenShizukuApp: () -> Unit,
     onApplyShizukuBackgroundRelief: () -> Unit,
+    onRunShizukuAutoUnlock: () -> Unit = onApplyShizukuBackgroundRelief,
     onToggleShizukuAppClose: (Boolean) -> Unit,
     onToggleShizukuDirectCall: (Boolean) -> Unit,
     onRequestMicPermission: () -> Unit,
-    onOpenAppSettings: () -> Unit
+    onOpenAppSettings: () -> Unit,
+    userSettings: UserSettings = UserSettings(),
+    shizukuPowerState: ShizukuPowerState = ShizukuPowerState(),
+    isNewPipeInstalled: Boolean = false,
+    onUnblockAllViaShizukuPower: () -> Unit = onRunShizukuAutoUnlock,
+    onSelectPreferredVideoPlayer: (PreferredVideoPlayer) -> Unit = {},
+    onToggleKeepNewPipeAlive: (Boolean) -> Unit = {},
+    onToggleShizukuFullPdfStorage: (Boolean) -> Unit = {},
+    onToggleShizukuAutoAllowNotifListener: (Boolean) -> Unit = {},
+    onToggleWakeScreenOfficialYouTube: (Boolean) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var phraseInput by rememberSaveable(wakeSettings.wakePhrase) { mutableStateOf(wakeSettings.wakePhrase) }
@@ -298,6 +312,7 @@ fun WakeWordControlScreen(
                     MicrophoneRecordingState.TRANSITIONING_TO_COMMAND -> "Foreground Service: Handoff"
                     MicrophoneRecordingState.CAPTURING_COMMAND -> "Foreground Service: Capturing"
                     MicrophoneRecordingState.PROCESSING_RESPONSE -> "Foreground Service: Responding"
+                    MicrophoneRecordingState.AWAITING_CONFIRMATION -> "Foreground Service: Confirming Action"
                     MicrophoneRecordingState.ERROR -> "Foreground Service: Restricted"
                 }
                 Text(
@@ -375,8 +390,27 @@ fun WakeWordControlScreen(
                 onAuthorizeShizuku = onAuthorizeShizuku,
                 onOpenShizukuApp = onOpenShizukuApp,
                 onApplyShizukuBackgroundRelief = onApplyShizukuBackgroundRelief,
+                onRunShizukuAutoUnlock = onRunShizukuAutoUnlock,
                 onToggleShizukuAppClose = onToggleShizukuAppClose,
                 onToggleShizukuDirectCall = onToggleShizukuDirectCall
+            )
+        }
+
+        // 2B. Shizuku Power Mode & Background Player Card (Official AIDL UserService, 100% Optional)
+        item {
+            ShizukuPowerModeCard(
+                powerState = shizukuPowerState,
+                permissions = permissions,
+                settings = userSettings,
+                isNewPipeInstalled = isNewPipeInstalled,
+                onAuthorizeShizuku = onAuthorizeShizuku,
+                onOpenShizukuApp = onOpenShizukuApp,
+                onUnblockAllViaShizuku = onUnblockAllViaShizukuPower,
+                onSelectVideoPlayer = onSelectPreferredVideoPlayer,
+                onToggleKeepNewPipeAlive = onToggleKeepNewPipeAlive,
+                onToggleFullPdfStorage = onToggleShizukuFullPdfStorage,
+                onToggleAutoAllowNotificationListener = onToggleShizukuAutoAllowNotifListener,
+                onToggleWakeScreenForOfficialYouTube = onToggleWakeScreenOfficialYouTube
             )
         }
 

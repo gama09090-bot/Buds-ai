@@ -6,8 +6,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.core.content.ContextCompat
@@ -32,7 +34,9 @@ data class PermissionSnapshot(
     val notificationAccessEnabled: Boolean,
     val voiceKeyboardEnabled: Boolean,
     val voiceKeyboardSelected: Boolean,
-    val isDefaultAssistant: Boolean
+    val isDefaultAssistant: Boolean,
+    val batteryOptimizationExempt: Boolean = false,
+    val mediaAudioReady: Boolean = true
 ) {
     val coreVoiceReady: Boolean get() = recordAudioGranted
     val grantedCoreCount: Int
@@ -41,6 +45,19 @@ data class PermissionSnapshot(
             bluetoothConnectGranted,
             postNotificationsGranted
         ).count { it }
+
+    val wizardCompletedCount: Int
+        get() = listOf(
+            recordAudioGranted,
+            postNotificationsGranted,
+            notificationAccessEnabled,
+            bluetoothConnectGranted,
+            mediaAudioReady,
+            batteryOptimizationExempt,
+            isDefaultAssistant
+        ).count { it }
+
+    val wizardTotalCount: Int get() = 7
 }
 
 class PermissionManager(private val context: Context) {
@@ -76,8 +93,27 @@ class PermissionManager(private val context: Context) {
             notificationAccessEnabled = isNotificationListenerEnabled(),
             voiceKeyboardEnabled = isBudsAiKeyboardEnabled(),
             voiceKeyboardSelected = isBudsAiKeyboardSelected(),
-            isDefaultAssistant = isDefaultAssistantRoleHeld()
+            isDefaultAssistant = isDefaultAssistantRoleHeld(),
+            batteryOptimizationExempt = isBatteryOptimizationExempt(),
+            mediaAudioReady = isMediaAudioRoutingReady()
         )
+    }
+
+    fun isBatteryOptimizationExempt(): Boolean {
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return false
+        return runCatching {
+            powerManager.isIgnoringBatteryOptimizations(context.packageName)
+        }.getOrDefault(false)
+    }
+
+    fun isMediaAudioRoutingReady(): Boolean {
+        val hasModifyAudio = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.MODIFY_AUDIO_SETTINGS
+        ) == PackageManager.PERMISSION_GRANTED
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        return hasModifyAudio && audioManager != null
     }
 
     fun runtimePermissionsForFeature(feature: String): Array<String> {
@@ -93,6 +129,11 @@ class PermissionManager(private val context: Context) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     perms += Manifest.permission.BLUETOOTH_CONNECT
                     perms += Manifest.permission.BLUETOOTH_SCAN
+                }
+            }
+            "notifications" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    perms += Manifest.permission.POST_NOTIFICATIONS
                 }
             }
             "all_core" -> {
@@ -187,6 +228,15 @@ class PermissionManager(private val context: Context) {
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", context.packageName, null)
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun createAppNotificationSettingsIntent(): Intent =
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    fun createSoundAndAudioSettingsIntent(): Intent =
+        Intent(Settings.ACTION_SOUND_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     fun showKeyboardPicker(): Boolean {
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager

@@ -9,6 +9,7 @@ import com.example.budsai.data.database.PdfDocumentEntity
 import com.example.budsai.data.preferences.AppThemeMode
 import com.example.budsai.data.preferences.BudsAiPreferences
 import com.example.budsai.data.preferences.MicrophoneSourcePreference
+import com.example.budsai.data.preferences.PreferredVideoPlayer
 import com.example.budsai.data.preferences.UserSettings
 import com.example.budsai.data.preferences.VoiceLanguageMode
 import kotlinx.coroutines.flow.Flow
@@ -172,4 +173,15 @@ class BudsAiRepository(
     suspend fun setAutoStartOnBootEnabled(enabled: Boolean) = preferences.setAutoStartOnBootEnabled(enabled)
     suspend fun setShizukuAppCloseEnabled(enabled: Boolean) = preferences.setShizukuAppCloseEnabled(enabled)
     suspend fun setShizukuDirectCallEnabled(enabled: Boolean) = preferences.setShizukuDirectCallEnabled(enabled)
+    suspend fun setAlwaysAskBeforeOpening(enabled: Boolean) = preferences.setAlwaysAskBeforeOpening(enabled)
+    suspend fun setPreferredVideoPlayer(player: PreferredVideoPlayer) = preferences.setPreferredVideoPlayer(player)
+    suspend fun setOpenPdfInBuiltInReader(enabled: Boolean) = preferences.setOpenPdfInBuiltInReader(enabled)
+    suspend fun setKeepNewPipeAlive(enabled: Boolean) = preferences.setKeepNewPipeAlive(enabled)
+    suspend fun setShizukuFullPdfStorage(enabled: Boolean) = preferences.setShizukuFullPdfStorage(enabled)
+    suspend fun setShizukuAutoAllowNotificationListener(enabled: Boolean) =
+        preferences.setShizukuAutoAllowNotificationListener(enabled)
+    suspend fun setWakeScreenForOfficialYouTube(enabled: Boolean) =
+        preferences.setWakeScreenForOfficialYouTube(enabled)
+    suspend fun addStudyFolderUri(uri: String) = preferences.addStudyFolderUri(uri)
+    suspend fun removeStudyFolderUri(uri: String) = preferences.removeStudyFolderUri(uri)
 }

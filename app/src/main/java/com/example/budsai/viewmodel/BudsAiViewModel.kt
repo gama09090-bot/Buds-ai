@@ -10,11 +10,17 @@ import com.example.budsai.core.audio.TtsState
 import com.example.budsai.core.bluetooth.BluetoothAudioState
 import com.example.budsai.core.bluetooth.EarbudsBluetoothState
 import com.example.budsai.core.command.CommandCategory
+import com.example.budsai.core.command.ConfirmationDecision
 import com.example.budsai.core.command.ParsedCommand
+import com.example.budsai.core.command.PendingConfirmationTarget
 import com.example.budsai.core.command.PendingDialogState
+import com.example.budsai.core.command.PreActionConfirmationEngine
+import com.example.budsai.core.command.PreActionConfirmationUiState
 import com.example.budsai.core.permissions.PermissionSnapshot
 import com.example.budsai.core.security.CrashGuard
 import com.example.budsai.core.system.DevicePowerState
+import com.example.budsai.core.system.ShizukuAutoUnlockReport
+import com.example.budsai.core.system.ShizukuPowerState
 import com.example.budsai.core.system.ShizukuState
 import com.example.budsai.core.voice.HeyGammaWakeWordEngine
 import com.example.budsai.core.voice.SpeechRecognitionState
@@ -30,10 +36,13 @@ import com.example.budsai.data.database.NotificationRecordEntity
 import com.example.budsai.data.database.PdfDocumentEntity
 import com.example.budsai.data.preferences.AppThemeMode
 import com.example.budsai.data.preferences.MicrophoneSourcePreference
+import com.example.budsai.data.preferences.PreferredVideoPlayer
 import com.example.budsai.data.preferences.UserSettings
 import com.example.budsai.data.preferences.VoiceLanguageMode
 import com.example.budsai.features.applications.InstalledAppInfo
+import com.example.budsai.features.files.IndexedLocalFile
 import com.example.budsai.features.media.ActiveMediaInfo
+import com.example.budsai.features.media.YouTubeVideoCandidate
 import com.example.budsai.features.notifications.LiveNotificationItem
 import com.example.budsai.features.notifications.NotificationBridge
 import com.example.budsai.features.pdf.PdfPageContent
@@ -44,6 +53,8 @@ import com.example.budsai.services.CommandProcessingService
 import com.example.budsai.services.CommandProcessingSnapshot
 import com.example.budsai.services.MicrophoneServiceSnapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -153,8 +164,29 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     val commandProcessingState: StateFlow<CommandProcessingSnapshot> = CommandProcessingService.lastSnapshot
     val devicePowerState: StateFlow<DevicePowerState> = app.devicePowerMonitor.state
     val shizukuState: StateFlow<ShizukuState> = app.shizukuBridge.state
+    val shizukuPowerState: StateFlow<ShizukuPowerState> = app.shizukuCommandRunner.state
     val assistantIntegrationState: StateFlow<AssistantIntegrationState> =
         BudsAiVoiceInteractionService.assistantState
+
+    private val _shizukuAutoUnlockReport = MutableStateFlow<ShizukuAutoUnlockReport?>(null)
+    val shizukuAutoUnlockReport: StateFlow<ShizukuAutoUnlockReport?> = _shizukuAutoUnlockReport.asStateFlow()
+
+    private val _pendingConfirmation = MutableStateFlow<PreActionConfirmationUiState?>(null)
+    val pendingConfirmation: StateFlow<PreActionConfirmationUiState?> = _pendingConfirmation.asStateFlow()
+
+    private val _missingFileQueryForSafWizard = MutableStateFlow<String?>(null)
+    val missingFileQueryForSafWizard: StateFlow<String?> = _missingFileQueryForSafWizard.asStateFlow()
+
+    private val _indexedLocalFilesCount = MutableStateFlow(0)
+    val indexedLocalFilesCount: StateFlow<Int> = _indexedLocalFilesCount.asStateFlow()
+
+    private val _isNewPipeInstalled = MutableStateFlow(false)
+    val isNewPipeInstalled: StateFlow<Boolean> = _isNewPipeInstalled.asStateFlow()
+
+    // In-memory Session Quick Replay cache (works even when Privacy "Save Voice History" is OFF)
+    private var lastConfirmedYouTubeVideo: YouTubeVideoCandidate? = null
+    private var lastConfirmedLocalFile: IndexedLocalFile? = null
+    private var confirmationTimerJob: Job? = null
 
     private val _permissions = MutableStateFlow(permissionManager.inspect())
     val permissions: StateFlow<PermissionSnapshot> = _permissions.asStateFlow()
@@ -173,14 +205,18 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     private val _navigationEvent = MutableStateFlow<String?>(null)
     val navigationEvent: StateFlow<String?> = _navigationEvent.asStateFlow()
 
-    private val voiceEngine = VoiceRecognitionEngine(application) { transcript, confidence, lang ->
+    private val voiceEngine = VoiceRecognitionEngine(application) { candidates, scores, lang ->
         app.audioTtsEngine.releaseInputRouting()
+        if (_pendingConfirmation.value != null) {
+            handleConfirmationVoiceCandidates(candidates)
+            return@VoiceRecognitionEngine
+        }
         if (settings.value.wakeWord.enabled) {
             BudsAiVoiceService.markCommandProcessing(app)
         } else {
             BudsAiVoiceService.stop(app)
         }
-        handleCommandInput(transcript, confidence, lang)
+        handleCommandCandidates(candidates, scores, lang)
     }
 
     private val wakeWordEngine = HeyGammaWakeWordEngine(
@@ -202,6 +238,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     init {
         app.devicePowerMonitor.startMonitoring()
         app.shizukuBridge.startMonitoring()
+        app.shizukuCommandRunner.startMonitoring()
 
         BudsAiVoiceService.onStopRequested = { stopAllListening() }
         BudsAiVoiceService.onPauseRequested = { wakeWordEngine.pauseByUser() }
@@ -209,6 +246,9 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
         BudsAiVoiceService.onListenNowRequested = { startListening() }
         BudsAiVoiceService.onReleaseWakeMicRequested = { wakeWordEngine.pauseForActiveCommand() }
         BudsAiVoiceService.onHandoffReadyForCommand = { proceedAfterWakeWordHandoff() }
+        BudsAiVoiceService.onConfirmationApproveRequested = { approvePendingConfirmation() }
+        BudsAiVoiceService.onConfirmationNextRequested = { nextPendingConfirmation() }
+        BudsAiVoiceService.onConfirmationCancelRequested = { cancelPendingConfirmation(timedOut = false) }
         BudsAiVoiceService.onCommandWatchdogTimeout = { resumedWakeWord ->
             voiceEngine.stopListening()
             app.audioTtsEngine.releaseInputRouting()
@@ -237,6 +277,7 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
 
         refreshInstalledApps()
         refreshSystemStates()
+        reindexLocalFiles(silent = true)
 
         viewModelScope.launch {
             devicePowerState.collect { power ->
@@ -305,6 +346,21 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
         }
         app.devicePowerMonitor.refresh()
         app.shizukuBridge.refreshStatus()
+        app.shizukuCommandRunner.refreshConnectionState()
+        val hasDirectStorage = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
+        } else {
+            false
+        }
+        app.shizukuCommandRunner.syncCapabilityBadges(
+            micGranted = snap.recordAudioGranted,
+            notificationsGranted = snap.postNotificationsGranted,
+            bluetoothGranted = snap.bluetoothConnectGranted,
+            dozeExempt = snap.batteryOptimizationExempt,
+            notificationListenerAllowed = snap.notificationAccessEnabled,
+            pdfStorageUnlocked = hasDirectStorage || cfg.studyFolderUris.isNotEmpty()
+        )
+        _isNewPipeInstalled.value = app.smartPlaybackExecutor.findInstalledNewPipePackage() != null
         voiceEngine.refreshCapabilities(cfg.features.offlineModeOnly)
         wakeWordEngine.inspectCapability(cfg.wakeWord.allowNetworkSpeechFallback)
         val media = app.mediaAndSearchEngine.inspectActiveMedia(snap.notificationAccessEnabled)
@@ -458,6 +514,16 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
 
     fun handleTypedCommand(text: String) {
         if (text.isBlank()) return
+        if (_pendingConfirmation.value != null) {
+            val decision = PreActionConfirmationEngine.classifyConfirmationUtterance(listOf(text.trim()))
+            if (decision != ConfirmationDecision.UNRECOGNIZED) {
+                handleConfirmationVoiceCandidates(listOf(text.trim()))
+                return
+            } else {
+                // User typed a brand new command instead of answering confirmation
+                cancelPendingConfirmation(timedOut = false, silent = true)
+            }
+        }
         handleCommandInput(text.trim(), confidence = 1.0f, language = settings.value.voiceLanguage)
     }
 
@@ -480,6 +546,22 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
         confidence: Float,
         language: VoiceLanguageMode
     ) {
+        handleCommandCandidates(
+            candidates = listOf(transcript),
+            confidenceScores = floatArrayOf(confidence),
+            language = language
+        )
+    }
+
+    private fun handleCommandCandidates(
+        candidates: List<String>,
+        confidenceScores: FloatArray?,
+        language: VoiceLanguageMode
+    ) {
+        val cleanCandidates = candidates.map { it.trim() }.filter { it.isNotEmpty() }.take(5)
+        if (cleanCandidates.isEmpty()) return
+        val primaryTranscript = cleanCandidates.first()
+
         viewModelScope.launch {
             val cfg = repository.currentSettings()
             val currentDialog = _assistantState.value.dialogState
@@ -489,10 +571,19 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                 activationStage = WakeActivationStage.PROCESSING_COMMAND
             )
             val parsedIfIdle = if (currentDialog == PendingDialogState.Idle) {
-                app.commandEngine.parse(transcript, aliases, confidence, cfg.wakeWord.wakePhrase)
+                app.commandEngine.parseBestCandidate(
+                    candidates = cleanCandidates,
+                    confidenceScores = confidenceScores,
+                    customAliases = aliases,
+                    wakePhrase = cfg.wakeWord.wakePhrase
+                )
             } else {
                 null
             }
+            val transcript = parsedIfIdle?.rawText?.ifBlank { primaryTranscript } ?: primaryTranscript
+            val confidence = parsedIfIdle?.confidence
+                ?: confidenceScores?.firstOrNull()?.takeIf { it >= 0f }
+                ?: 0.85f
 
             val turn = app.dialogStateMachine.processTurn(
                 currentState = currentDialog,
@@ -554,16 +645,44 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                     _navigationEvent.value = "pdf"
                     reply = "Opening built-in BUDS AI PDF Reader."
                 } else {
-                    val result = CommandProcessingService.dispatchAndAwait(
-                        context = app,
-                        spokenText = command.rawText.ifBlank { "Open ${command.target}" },
-                        languageMode = language,
-                        speakFeedback = false,
-                        recordHistory = false
-                    )
-                    reply = result.spokenFeedback
-                    limitation = result.limitationNote
-                    succeeded = result.succeeded
+                    val appsList = _installedApps.value.ifEmpty {
+                        app.appLauncherEngine.discoverLaunchableApps().also { _installedApps.value = it }
+                    }
+                    val topApps = app.appLauncherEngine.findTopMatches(command.target, appsList, limit = 3)
+                    if (topApps.isNotEmpty()) {
+                        if (cfg.alwaysAskBeforeOpening) {
+                            presentPreActionConfirmation(
+                                PendingConfirmationTarget.AppLaunch(
+                                    candidates = topApps,
+                                    activeIndex = 0,
+                                    spokenQuery = command.target
+                                )
+                            )
+                            return
+                        } else {
+                            val outcome = app.smartPlaybackExecutor.executeConfirmedAppLaunch(
+                                app = topApps.first(),
+                                onStopMicAndVad = { stopMicAndPauseVadForPlayback() }
+                            )
+                            reply = outcome.message
+                            limitation = outcome.limitationNote
+                            succeeded = outcome.success
+                            if (outcome.success) {
+                                repository.recordAppLaunch(topApps.first().packageName, topApps.first().label)
+                            }
+                        }
+                    } else {
+                        val result = CommandProcessingService.dispatchAndAwait(
+                            context = app,
+                            spokenText = command.rawText.ifBlank { "Open ${command.target}" },
+                            languageMode = language,
+                            speakFeedback = false,
+                            recordHistory = false
+                        )
+                        reply = result.spokenFeedback
+                        limitation = result.limitationNote
+                        succeeded = result.succeeded
+                    }
                 }
             }
 
@@ -685,7 +804,77 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                     succeeded = false
                     reply = "Video Control is disabled in Feature Control Center."
                 } else {
-                    val outcome = app.mediaAndSearchEngine.searchYouTube(command.target)
+                    _assistantState.value = _assistantState.value.copy(
+                        assistantReply = "Searching top YouTube matches for \"${command.target}\"..."
+                    )
+                    val discovery = app.youTubeSmartSearchEngine.searchBestMatches(
+                        query = command.target,
+                        qualityModifiers = command.qualityModifiers
+                    )
+                    if (discovery.topCandidates.isNotEmpty()) {
+                        if (cfg.alwaysAskBeforeOpening) {
+                            presentPreActionConfirmation(
+                                PendingConfirmationTarget.YouTubeVideo(
+                                    candidates = discovery.topCandidates,
+                                    activeIndex = 0,
+                                    fallbackSearchQuery = command.target
+                                )
+                            )
+                            return
+                        } else {
+                            val chosen = discovery.topCandidates.first()
+                            lastConfirmedYouTubeVideo = chosen
+                            val outcome = app.smartPlaybackExecutor.executeConfirmedVideoPlayback(
+                                video = chosen,
+                                preferredPlayer = cfg.preferredVideoPlayer,
+                                keepNewPipeAlive = cfg.keepNewPipeAlive,
+                                wakeScreenForOfficialYouTube = cfg.wakeScreenForOfficialYouTube,
+                                onStopMicAndVad = { stopMicAndPauseVadForPlayback() }
+                            )
+                            reply = outcome.message
+                            limitation = outcome.limitationNote
+                            succeeded = outcome.success
+                        }
+                    } else if (cfg.alwaysAskBeforeOpening) {
+                        presentPreActionConfirmation(
+                            PendingConfirmationTarget.YouTubeFallbackSearch(query = command.target)
+                        )
+                        return
+                    } else {
+                        val outcome = app.mediaAndSearchEngine.searchYouTube(command.target)
+                        reply = outcome.message
+                        limitation = discovery.fallbackMessage ?: outcome.limitationNote
+                        succeeded = outcome.success
+                    }
+                }
+            }
+
+            CommandCategory.REPLAY_LAST_MEDIA -> {
+                val cachedVideo = lastConfirmedYouTubeVideo
+                if (cachedVideo == null) {
+                    succeeded = false
+                    reply = if (language == VoiceLanguageMode.ENGLISH) {
+                        "No YouTube song or video has been played in this session yet."
+                    } else {
+                        "Is session mein abhi tak koi song ya video play nahi hua hai."
+                    }
+                } else if (cfg.alwaysAskBeforeOpening) {
+                    presentPreActionConfirmation(
+                        PendingConfirmationTarget.YouTubeVideo(
+                            candidates = listOf(cachedVideo),
+                            activeIndex = 0,
+                            fallbackSearchQuery = cachedVideo.title
+                        )
+                    )
+                    return
+                } else {
+                    val outcome = app.smartPlaybackExecutor.executeConfirmedVideoPlayback(
+                        video = cachedVideo,
+                        preferredPlayer = cfg.preferredVideoPlayer,
+                        keepNewPipeAlive = cfg.keepNewPipeAlive,
+                        wakeScreenForOfficialYouTube = cfg.wakeScreenForOfficialYouTube,
+                        onStopMicAndVad = { stopMicAndPauseVadForPlayback() }
+                    )
                     reply = outcome.message
                     limitation = outcome.limitationNote
                     succeeded = outcome.success
@@ -787,30 +976,85 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            CommandCategory.PDF_OPEN, CommandCategory.PDF_READ -> {
-                if (!cfg.features.pdfReader) {
+            CommandCategory.LOCAL_FILE_OPEN, CommandCategory.PDF_OPEN, CommandCategory.PDF_READ -> {
+                if (!cfg.features.pdfReader && command.category != CommandCategory.LOCAL_FILE_OPEN) {
                     succeeded = false
                     reply = "PDF Reader is disabled in Feature Control Center."
                 } else {
                     val docs = repository.getPdfSnapshot()
-                    val match = app.pdfSmartReaderEngine.findBestMatchingPdf(command.target, docs)
-                    _navigationEvent.value = "pdf"
-                    if (match == null) {
+                    val folders = effectiveStudyFolders(cfg)
+                    val matches = app.localSmartFileIndexer.findBestMatches(
+                        query = command.target,
+                        fileTypeHint = command.fileTypeHint.ifBlank {
+                            if (command.category == CommandCategory.LOCAL_FILE_OPEN) "" else "PDF"
+                        },
+                        qualityModifiers = command.qualityModifiers,
+                        roomPdfs = docs,
+                        studyFolderUris = folders,
+                        limit = 3
+                    )
+                    _indexedLocalFilesCount.value = app.localSmartFileIndexer.cachedCount()
+
+                    if (matches.isEmpty()) {
                         succeeded = false
-                        reply = if (docs.isEmpty()) {
-                            "No PDF files indexed yet. Select a folder in the built-in PDF Reader."
+                        _missingFileQueryForSafWizard.value = command.target.ifBlank { "PDF" }
+                        reply = if (language == VoiceLanguageMode.ENGLISH) {
+                            "No local file matching \"${command.target}\" was found. Tap Grant Study Folder to add your Downloads or Notes folder."
                         } else {
-                            "\"${command.target}\" naam ki PDF file nahi mili."
+                            "Aapke phone mein \"${command.target}\" naam ki koi PDF ya file nahi mili. Niche Grant Study Folder par tap karein."
                         }
+                    } else if (cfg.alwaysAskBeforeOpening && command.category != CommandCategory.PDF_READ) {
+                        presentPreActionConfirmation(
+                            PendingConfirmationTarget.LocalFile(
+                                candidates = matches,
+                                activeIndex = 0,
+                                query = command.target
+                            )
+                        )
+                        return
                     } else {
+                        val chosen = matches.first().file
                         val shouldSpeakPage = command.category == CommandCategory.PDF_READ
-                        openPdfDocument(match, match.lastReadPage, autoReadAloud = shouldSpeakPage)
-                        reply = if (shouldSpeakPage) {
-                            "${match.fileName.removeSuffix(".pdf")} khol kar padh raha hoon."
+                        val opened = openIndexedLocalFile(chosen, cfg, autoReadAloud = shouldSpeakPage)
+                        succeeded = opened
+                        reply = if (opened) {
+                            if (shouldSpeakPage) "${chosen.displayName} khol kar padh raha hoon."
+                            else "${chosen.displayName} open ho gaya hai."
                         } else {
-                            "${match.fileName.removeSuffix(".pdf")} built-in PDF reader mein khul gaya hai."
+                            "Could not open ${chosen.displayName}."
                         }
                     }
+                }
+            }
+
+            CommandCategory.REPLAY_LAST_FILE -> {
+                val cachedFile = lastConfirmedLocalFile
+                if (cachedFile == null) {
+                    succeeded = false
+                    reply = if (language == VoiceLanguageMode.ENGLISH) {
+                        "No local PDF or file has been opened in this session yet."
+                    } else {
+                        "Is session mein abhi tak koi PDF ya file open nahi hui hai."
+                    }
+                } else if (cfg.alwaysAskBeforeOpening) {
+                    presentPreActionConfirmation(
+                        PendingConfirmationTarget.LocalFile(
+                            candidates = listOf(
+                                com.example.budsai.features.files.RankedLocalFileMatch(
+                                    file = cachedFile,
+                                    matchPercent = 100,
+                                    rawScore = 1.0f
+                                )
+                            ),
+                            activeIndex = 0,
+                            query = cachedFile.displayName
+                        )
+                    )
+                    return
+                } else {
+                    val opened = openIndexedLocalFile(cachedFile, cfg, autoReadAloud = false)
+                    succeeded = opened
+                    reply = if (opened) "Re-opening ${cachedFile.displayName}." else "Could not re-open ${cachedFile.displayName}."
                 }
             }
 
@@ -937,7 +1181,14 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
             activationStage = if (succeeded) WakeActivationStage.SUCCEEDED else WakeActivationStage.FAILED
         )
 
-        val speakNow = command.category !in setOf(CommandCategory.PDF_READ, CommandCategory.PDF_NEXT_PAGE, CommandCategory.PDF_PREV_PAGE, CommandCategory.PDF_RESUME)
+        val speakNow = command.category !in setOf(
+            CommandCategory.PDF_READ,
+            CommandCategory.PDF_NEXT_PAGE,
+            CommandCategory.PDF_PREV_PAGE,
+            CommandCategory.PDF_RESUME,
+            CommandCategory.YOUTUBE_SEARCH,
+            CommandCategory.REPLAY_LAST_MEDIA
+        )
         val shouldResumeWakeWord = command.category != CommandCategory.STOP_LISTENING && settings.value.wakeWord.enabled
         publishReply(
             text = reply,
@@ -958,6 +1209,315 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
             confidence = command.confidence,
             succeeded = succeeded
         )
+    }
+
+    // --- Mandatory Pre-Action Permission & Confirmation Gate (Half-Duplex Echo-Safe) ---
+
+    private fun presentPreActionConfirmation(target: PendingConfirmationTarget) {
+        val cfg = settings.value
+        confirmationTimerJob?.cancel()
+        stopMicAndPauseVadForPlayback()
+        _missingFileQueryForSafWizard.value = null
+
+        val prompt = PreActionConfirmationEngine.buildConfirmationPrompt(target, cfg.voiceLanguage)
+        val summary = PreActionConfirmationEngine.buildNotificationSummary(target)
+
+        _pendingConfirmation.value = PreActionConfirmationUiState(
+            target = target,
+            promptText = prompt,
+            notificationSummary = summary,
+            remainingSeconds = PreActionConfirmationUiState.DEFAULT_TIMEOUT_SECONDS,
+            totalSeconds = PreActionConfirmationUiState.DEFAULT_TIMEOUT_SECONDS,
+            isSpeakingPrompt = true,
+            isListeningForConfirmation = false
+        )
+        _assistantState.value = _assistantState.value.copy(
+            activationStage = WakeActivationStage.CONFIRMING_VOICE,
+            assistantReply = prompt,
+            limitationNotice = null
+        )
+
+        BudsAiVoiceService.enterConfirmationMode(app, summary)
+
+        // Half-Duplex Echo Safety: Speak prompt first; open 8-second mic window ONLY AFTER TTS finishes.
+        app.audioTtsEngine.speak(
+            text = prompt,
+            languageMode = cfg.voiceLanguage,
+            flushQueue = true,
+            onDone = { beginConfirmationListeningWindow() }
+        )
+    }
+
+    private fun beginConfirmationListeningWindow() {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            val active = _pendingConfirmation.value ?: return@launch
+            val cfg = settings.value
+            val canUseVoice = _permissions.value.recordAudioGranted && cfg.features.voiceRecognition
+
+            _pendingConfirmation.value = active.copy(
+                isSpeakingPrompt = false,
+                isListeningForConfirmation = canUseVoice
+            )
+
+            if (canUseVoice) {
+                wakeWordEngine.pauseForActiveCommand()
+                if (cfg.features.bluetoothEngine) {
+                    app.audioTtsEngine.prepareInputRouting(cfg.wakeWord.micSourcePreference)
+                }
+                val offlineOnly = cfg.features.offlineModeOnly || !cfg.wakeWord.allowNetworkSpeechFallback
+                voiceEngine.startListening(cfg.voiceLanguage, offlineOnly)
+            }
+
+            confirmationTimerJob?.cancel()
+            confirmationTimerJob = viewModelScope.launch {
+                for (sec in PreActionConfirmationUiState.DEFAULT_TIMEOUT_SECONDS downTo 1) {
+                    val cur = _pendingConfirmation.value ?: return@launch
+                    _pendingConfirmation.value = cur.copy(remainingSeconds = sec)
+                    delay(1_000L)
+                }
+                if (_pendingConfirmation.value != null) {
+                    cancelPendingConfirmation(timedOut = true)
+                }
+            }
+        }
+    }
+
+    private fun handleConfirmationVoiceCandidates(candidates: List<String>) {
+        val current = _pendingConfirmation.value ?: return
+        when (PreActionConfirmationEngine.classifyConfirmationUtterance(candidates)) {
+            ConfirmationDecision.APPROVE -> approvePendingConfirmation()
+            ConfirmationDecision.NEXT -> nextPendingConfirmation()
+            ConfirmationDecision.CANCEL -> cancelPendingConfirmation(timedOut = false)
+            ConfirmationDecision.UNRECOGNIZED -> {
+                // Keep listening if there is still time on the 8-second countdown
+                val cfg = settings.value
+                if (current.remainingSeconds > 2 && _permissions.value.recordAudioGranted && cfg.features.voiceRecognition) {
+                    val offlineOnly = cfg.features.offlineModeOnly || !cfg.wakeWord.allowNetworkSpeechFallback
+                    voiceEngine.startListening(cfg.voiceLanguage, offlineOnly)
+                }
+            }
+        }
+    }
+
+    fun approvePendingConfirmation() {
+        val active = _pendingConfirmation.value ?: return
+        confirmationTimerJob?.cancel()
+        confirmationTimerJob = null
+        voiceEngine.stopListening()
+        app.audioTtsEngine.stopSpeaking()
+        _pendingConfirmation.value = null
+
+        viewModelScope.launch {
+            val cfg = repository.currentSettings()
+            var reply = ""
+            var limitation: String? = null
+            var succeeded = true
+            var shouldSpeakReply = false
+
+            when (val target = active.target) {
+                is PendingConfirmationTarget.YouTubeVideo -> {
+                    val video = target.activeCandidate
+                    lastConfirmedYouTubeVideo = video
+                    val outcome = app.smartPlaybackExecutor.executeConfirmedVideoPlayback(
+                        video = video,
+                        preferredPlayer = cfg.preferredVideoPlayer,
+                        keepNewPipeAlive = cfg.keepNewPipeAlive,
+                        wakeScreenForOfficialYouTube = cfg.wakeScreenForOfficialYouTube,
+                        onStopMicAndVad = { stopMicAndPauseVadForPlayback() }
+                    )
+                    reply = outcome.message
+                    limitation = outcome.limitationNote
+                    succeeded = outcome.success
+                    shouldSpeakReply = !outcome.success
+                }
+
+                is PendingConfirmationTarget.YouTubeFallbackSearch -> {
+                    stopMicAndPauseVadForPlayback()
+                    app.bluetoothAudioManager.prepareCleanA2dpPlaybackHandoff(350L)
+                    val outcome = app.mediaAndSearchEngine.searchYouTube(target.query)
+                    reply = outcome.message
+                    limitation = outcome.limitationNote
+                    succeeded = outcome.success
+                }
+
+                is PendingConfirmationTarget.LocalFile -> {
+                    val file = target.activeMatch.file
+                    lastConfirmedLocalFile = file
+                    val opened = openIndexedLocalFile(file, cfg, autoReadAloud = false)
+                    succeeded = opened
+                    reply = if (opened) {
+                        "${file.displayName} open ho gaya hai."
+                    } else {
+                        "Could not open ${file.displayName}."
+                    }
+                    shouldSpeakReply = true
+                }
+
+                is PendingConfirmationTarget.AppLaunch -> {
+                    val appInfo = target.activeApp
+                    val outcome = app.smartPlaybackExecutor.executeConfirmedAppLaunch(
+                        app = appInfo,
+                        onStopMicAndVad = { stopMicAndPauseVadForPlayback() }
+                    )
+                    reply = outcome.message
+                    limitation = outcome.limitationNote
+                    succeeded = outcome.success
+                    if (outcome.success) {
+                        repository.recordAppLaunch(appInfo.packageName, appInfo.label)
+                    }
+                    shouldSpeakReply = !outcome.success
+                }
+            }
+
+            _assistantState.value = _assistantState.value.copy(
+                activationStage = if (succeeded) WakeActivationStage.SUCCEEDED else WakeActivationStage.FAILED
+            )
+            publishReply(
+                text = reply,
+                limitation = limitation,
+                speak = shouldSpeakReply,
+                onSpeechFinished = { resumeWakeModeIfEnabled() }
+            )
+        }
+    }
+
+    fun nextPendingConfirmation() {
+        val active = _pendingConfirmation.value ?: return
+        val nextTarget: PendingConfirmationTarget = when (val t = active.target) {
+            is PendingConfirmationTarget.YouTubeVideo -> {
+                if (t.candidates.size <= 1) {
+                    presentPreActionConfirmation(t)
+                    return
+                }
+                t.copy(activeIndex = (t.activeIndex + 1) % t.candidates.size)
+            }
+            is PendingConfirmationTarget.LocalFile -> {
+                if (t.candidates.size <= 1) {
+                    presentPreActionConfirmation(t)
+                    return
+                }
+                t.copy(activeIndex = (t.activeIndex + 1) % t.candidates.size)
+            }
+            is PendingConfirmationTarget.AppLaunch -> {
+                if (t.candidates.size <= 1) {
+                    presentPreActionConfirmation(t)
+                    return
+                }
+                t.copy(activeIndex = (t.activeIndex + 1) % t.candidates.size)
+            }
+            is PendingConfirmationTarget.YouTubeFallbackSearch -> t
+        }
+        presentPreActionConfirmation(nextTarget)
+    }
+
+    fun cancelPendingConfirmation(timedOut: Boolean = false, silent: Boolean = false) {
+        if (_pendingConfirmation.value == null && confirmationTimerJob == null) return
+        confirmationTimerJob?.cancel()
+        confirmationTimerJob = null
+        voiceEngine.stopListening()
+        app.audioTtsEngine.stopSpeaking()
+        app.audioTtsEngine.releaseInputRouting()
+        _pendingConfirmation.value = null
+
+        val cfg = settings.value
+        val msg = when {
+            timedOut && cfg.voiceLanguage == VoiceLanguageMode.ENGLISH -> "Confirmation timed out — cancelled safely."
+            timedOut -> "Samay samapt — theek hai, cancel kar diya."
+            cfg.voiceLanguage == VoiceLanguageMode.ENGLISH -> "Okay, cancelled."
+            else -> "Theek hai, cancel kar diya."
+        }
+        _assistantState.value = _assistantState.value.copy(
+            activationStage = WakeActivationStage.IDLE
+        )
+        publishReply(
+            text = msg,
+            speak = !silent,
+            onSpeechFinished = { resumeWakeModeIfEnabled() }
+        )
+    }
+
+    private fun stopMicAndPauseVadForPlayback() {
+        voiceEngine.stopListening()
+        wakeWordEngine.pauseForActiveCommand()
+        app.audioTtsEngine.stopSpeaking()
+    }
+
+    private fun resumeWakeModeIfEnabled() {
+        val cfg = settings.value
+        if (cfg.wakeWord.enabled && cfg.features.voiceRecognition && !wakeWordState.value.isPausedByUser) {
+            wakeWordEngine.resumeAfterCommand()
+            BudsAiVoiceService.returnToWakeWordMode(app, cfg.wakeWord.wakePhrase)
+        } else if (!cfg.wakeWord.enabled) {
+            BudsAiVoiceService.stop(app)
+        }
+    }
+
+    private fun effectiveStudyFolders(cfg: UserSettings): Set<String> {
+        val folders = LinkedHashSet<String>()
+        if (cfg.selectedPdfFolderUri.isNotBlank()) folders.add(cfg.selectedPdfFolderUri)
+        folders.addAll(cfg.studyFolderUris)
+        return folders
+    }
+
+    private fun openIndexedLocalFile(
+        file: IndexedLocalFile,
+        cfg: UserSettings,
+        autoReadAloud: Boolean
+    ): Boolean {
+        lastConfirmedLocalFile = file
+        _missingFileQueryForSafWizard.value = null
+        return if (file.extension.equals("pdf", ignoreCase = true) && cfg.openPdfInBuiltInReader) {
+            _navigationEvent.value = "pdf"
+            loadPdfPageByIndex(file.uriString, file.displayName, pageIndex = 0, autoRead = autoReadAloud)
+            true
+        } else {
+            app.localSmartFileIndexer.openExternalFileViewer(file)
+        }
+    }
+
+    fun grantStudyFolderUri(treeUri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            repository.addStudyFolderUri(treeUri.toString())
+            if (settings.value.selectedPdfFolderUri.isBlank()) {
+                repository.setSelectedPdfFolderUri(treeUri.toString())
+            }
+            // Also populate Room PDF library for the PDF tab
+            val pdfDocs = app.pdfSmartReaderEngine.indexFolder(treeUri)
+            if (pdfDocs.isNotEmpty()) {
+                repository.savePdfDocuments(pdfDocs)
+            }
+            _missingFileQueryForSafWizard.value = null
+            reindexLocalFiles(silent = false)
+            refreshSystemStates()
+        }
+    }
+
+    fun reindexLocalFiles(silent: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cfg = repository.currentSettings()
+            val roomDocs = repository.getPdfSnapshot()
+            val count = app.localSmartFileIndexer.refreshIndexNow(
+                roomPdfs = roomDocs,
+                studyFolderUris = effectiveStudyFolders(cfg)
+            )
+            _indexedLocalFilesCount.value = count
+            if (!silent) {
+                publishReply(
+                    "Local Smart File Index refreshed: $count file(s) ready for instant fuzzy search.",
+                    speak = false
+                )
+            }
+        }
+    }
+
+    fun dismissMissingFileBanner() {
+        _missingFileQueryForSafWizard.value = null
     }
 
     private fun publishReply(
@@ -1222,6 +1782,24 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     fun setAutoStartOnBootEnabled(enabled: Boolean) = viewModelScope.launch { repository.setAutoStartOnBootEnabled(enabled) }
     fun setShizukuAppCloseEnabled(enabled: Boolean) = viewModelScope.launch { repository.setShizukuAppCloseEnabled(enabled) }
     fun setShizukuDirectCallEnabled(enabled: Boolean) = viewModelScope.launch { repository.setShizukuDirectCallEnabled(enabled) }
+    fun setAlwaysAskBeforeOpening(enabled: Boolean) = viewModelScope.launch { repository.setAlwaysAskBeforeOpening(enabled) }
+    fun setPreferredVideoPlayer(player: PreferredVideoPlayer) = viewModelScope.launch { repository.setPreferredVideoPlayer(player) }
+    fun setOpenPdfInBuiltInReader(enabled: Boolean) = viewModelScope.launch { repository.setOpenPdfInBuiltInReader(enabled) }
+    fun setKeepNewPipeAlive(enabled: Boolean) = viewModelScope.launch {
+        repository.setKeepNewPipeAlive(enabled)
+        if (enabled && app.shizukuCommandRunner.state.value.isConnected) {
+            app.smartPlaybackExecutor.findInstalledNewPipePackage()?.let { pkg ->
+                app.shizukuCommandRunner.whitelistNewPipeFromDoze(pkg)
+            }
+        }
+    }
+    fun setShizukuFullPdfStorage(enabled: Boolean) = viewModelScope.launch { repository.setShizukuFullPdfStorage(enabled) }
+    fun setShizukuAutoAllowNotificationListener(enabled: Boolean) = viewModelScope.launch {
+        repository.setShizukuAutoAllowNotificationListener(enabled)
+    }
+    fun setWakeScreenForOfficialYouTube(enabled: Boolean) = viewModelScope.launch {
+        repository.setWakeScreenForOfficialYouTube(enabled)
+    }
 
     // --- System Default Assistant, Unrestricted Battery & Shizuku Power Actions ---
 
@@ -1241,16 +1819,43 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun requestShizukuPermission() {
-        val launched = app.shizukuBridge.requestPermission()
+        val launched = app.shizukuCommandRunner.requestAuthorization() || app.shizukuBridge.requestPermission()
         if (!launched) {
-            publishReply(app.shizukuBridge.state.value.detail, speak = false)
+            publishReply(app.shizukuCommandRunner.state.value.statusDetail, speak = false)
         }
     }
 
     fun applyShizukuBackgroundRelief() {
         val outcome = app.shizukuBridge.applyBackgroundUnrestrictedAppOps()
         app.devicePowerMonitor.refresh()
+        _permissions.value = permissionManager.inspect()
         publishReply(outcome.message, speak = false)
+    }
+
+    fun runShizukuAutoPermissionUnlock() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = app.shizukuBridge.runAutoPermissionAndBackgroundUnlock()
+            _shizukuAutoUnlockReport.value = report
+            app.devicePowerMonitor.refresh()
+            _permissions.value = permissionManager.inspect()
+            publishReply(report.summary, speak = false)
+        }
+    }
+
+    fun unblockAllViaShizukuPowerMode() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cfg = repository.currentSettings()
+            val result = app.shizukuCommandRunner.unblockAllPermissionsAndBackground(
+                includeFullPdfStorage = cfg.shizukuFullPdfStorage,
+                includeNotificationListener = cfg.shizukuAutoAllowNotificationListener,
+                keepNewPipeAlive = cfg.keepNewPipeAlive
+            )
+            refreshSystemStates()
+            if (cfg.shizukuFullPdfStorage) {
+                reindexLocalFiles(silent = true)
+            }
+            publishReply(result.summary, speak = false)
+        }
     }
 
     private fun navigateToHomeScreen() {
@@ -1300,6 +1905,8 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        confirmationTimerJob?.cancel()
+        confirmationTimerJob = null
         BudsAiVoiceService.onStopRequested = null
         BudsAiVoiceService.onPauseRequested = null
         BudsAiVoiceService.onResumeRequested = null
@@ -1307,6 +1914,9 @@ class BudsAiViewModel(application: Application) : AndroidViewModel(application) 
         BudsAiVoiceService.onReleaseWakeMicRequested = null
         BudsAiVoiceService.onHandoffReadyForCommand = null
         BudsAiVoiceService.onCommandWatchdogTimeout = null
+        BudsAiVoiceService.onConfirmationApproveRequested = null
+        BudsAiVoiceService.onConfirmationNextRequested = null
+        BudsAiVoiceService.onConfirmationCancelRequested = null
         app.bluetoothAudioManager.onConnectionChanged = null
         app.bluetoothManager.stopDiscovery()
         wakeWordEngine.destroy()

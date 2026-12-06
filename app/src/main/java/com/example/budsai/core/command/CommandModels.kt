@@ -24,6 +24,9 @@ enum class CommandCategory {
     PDF_PAUSE,
     PDF_RESUME,
     PDF_STOP,
+    LOCAL_FILE_OPEN,
+    REPLAY_LAST_MEDIA,
+    REPLAY_LAST_FILE,
     BLUETOOTH_STATUS,
     TELL_TIME,
     TELL_DATE,
@@ -35,6 +38,23 @@ enum class CommandCategory {
     UNKNOWN_COMMAND
 }
 
+enum class SmartIntentAction {
+    YOUTUBE_SMART_PLAY,
+    LOCAL_FILE_OPEN,
+    APP_LAUNCH,
+    REPLAY_LAST_MEDIA,
+    REPLAY_LAST_FILE,
+    SYSTEM_COMMAND
+}
+
+data class SmartIntentExtraction(
+    val actionIntent: SmartIntentAction,
+    val coreQuery: String,
+    val fileTypeHint: String = "",
+    val qualityModifiers: List<String> = emptyList(),
+    val parsedCommand: ParsedCommand
+)
+
 data class ParsedCommand(
     val category: CommandCategory,
     val rawText: String,
@@ -42,7 +62,9 @@ data class ParsedCommand(
     val secondaryPayload: String = "",
     val confidence: Float = 1.0f,
     val requiresConfirmation: Boolean = false,
-    val matchedAlias: String? = null
+    val matchedAlias: String? = null,
+    val qualityModifiers: List<String> = emptyList(),
+    val fileTypeHint: String = ""
 )
 
 sealed interface PendingDialogState {

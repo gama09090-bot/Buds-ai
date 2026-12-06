@@ -154,6 +154,27 @@ class BudsAiVoiceService : Service() {
                 cancelPendingJobs()
                 applyTransition(MicrophoneTransitionEvent.ResumeWakeWord(wakePhrase))
             }
+
+            ACTION_ENTER_CONFIRMATION -> {
+                commandWatchdogJob?.cancel()
+                val summary = intent.getStringExtra(EXTRA_CONFIRMATION_SUMMARY)
+                    ?: "Confirm action before opening"
+                applyTransition(MicrophoneTransitionEvent.EnterConfirmation(summary))
+            }
+
+            ACTION_CONFIRM_APPROVE -> {
+                applyTransition(MicrophoneTransitionEvent.ConfirmationApproved)
+                onConfirmationApproveRequested?.invoke()
+            }
+
+            ACTION_CONFIRM_NEXT -> {
+                onConfirmationNextRequested?.invoke()
+            }
+
+            ACTION_CONFIRM_CANCEL -> {
+                applyTransition(MicrophoneTransitionEvent.ConfirmationCancelled)
+                onConfirmationCancelRequested?.invoke()
+            }
         }
 
         return START_NOT_STICKY
@@ -415,22 +436,53 @@ class BudsAiVoiceService : Service() {
                 getString(R.string.voice_service_title) to getString(R.string.voice_service_subtitle)
             MicrophoneRecordingState.PROCESSING_RESPONSE ->
                 "BUDS AI Processing Command" to "Executing action and preparing spoken response..."
+            MicrophoneRecordingState.AWAITING_CONFIRMATION ->
+                "BUDS AI — Confirm Action" to snapshot.statusMessage
             else ->
                 getString(R.string.voice_service_title) to snapshot.statusMessage
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_round)
             .setContentTitle(title)
             .setContentText(subtitle)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(subtitle))
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(pauseOrResumeAction)
-            .addAction(0, getString(R.string.action_listen_now), listenNowIntent)
-            .addAction(0, getString(R.string.action_stop_listening), stopIntent)
-            .build()
+
+        if (snapshot.state == MicrophoneRecordingState.AWAITING_CONFIRMATION) {
+            val approvePi = PendingIntent.getService(
+                this,
+                105,
+                Intent(this, BudsAiVoiceService::class.java).setAction(ACTION_CONFIRM_APPROVE),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val nextPi = PendingIntent.getService(
+                this,
+                106,
+                Intent(this, BudsAiVoiceService::class.java).setAction(ACTION_CONFIRM_NEXT),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val cancelPi = PendingIntent.getService(
+                this,
+                107,
+                Intent(this, BudsAiVoiceService::class.java).setAction(ACTION_CONFIRM_CANCEL),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder
+                .addAction(0, "Play / Open", approvePi)
+                .addAction(0, "Next Match", nextPi)
+                .addAction(0, "Cancel", cancelPi)
+        } else {
+            builder
+                .addAction(pauseOrResumeAction)
+                .addAction(0, getString(R.string.action_listen_now), listenNowIntent)
+                .addAction(0, getString(R.string.action_stop_listening), stopIntent)
+        }
+
+        return builder.build()
     }
 
     companion object {
@@ -446,9 +498,14 @@ class BudsAiVoiceService : Service() {
         const val ACTION_PAUSE = "com.example.budsai.action.PAUSE_LISTENING"
         const val ACTION_RESUME = "com.example.budsai.action.RESUME_LISTENING"
         const val ACTION_STOP = "com.example.budsai.action.STOP_LISTENING"
+        const val ACTION_ENTER_CONFIRMATION = "com.example.budsai.action.ENTER_CONFIRMATION"
+        const val ACTION_CONFIRM_APPROVE = "com.example.budsai.action.CONFIRM_APPROVE"
+        const val ACTION_CONFIRM_NEXT = "com.example.budsai.action.CONFIRM_NEXT"
+        const val ACTION_CONFIRM_CANCEL = "com.example.budsai.action.CONFIRM_CANCEL"
         const val EXTRA_WAKE_PHRASE = "extra_wake_phrase"
         const val EXTRA_RETURN_TO_WAKE_WORD = "extra_return_to_wake_word"
         const val EXTRA_HAS_TRAILING_COMMAND = "extra_has_trailing_command"
+        const val EXTRA_CONFIRMATION_SUMMARY = "extra_confirmation_summary"
 
         private const val AUDIO_HAL_HANDOFF_DELAY_MS = 160L
         private const val COMMAND_CAPTURE_WATCHDOG_MS = 22_000L
@@ -462,7 +519,8 @@ class BudsAiVoiceService : Service() {
         fun shouldHoldWakeLock(state: MicrophoneRecordingState): Boolean =
             state == MicrophoneRecordingState.WAKE_WORD_LISTENING ||
                 state == MicrophoneRecordingState.TRANSITIONING_TO_COMMAND ||
-                state == MicrophoneRecordingState.CAPTURING_COMMAND
+                state == MicrophoneRecordingState.CAPTURING_COMMAND ||
+                state == MicrophoneRecordingState.AWAITING_CONFIRMATION
 
         private val _state = MutableStateFlow(MicrophoneServiceSnapshot())
         val state: StateFlow<MicrophoneServiceSnapshot> = _state.asStateFlow()
@@ -490,6 +548,15 @@ class BudsAiVoiceService : Service() {
 
         @Volatile
         var onCommandWatchdogTimeout: ((resumedWakeWord: Boolean) -> Unit)? = null
+
+        @Volatile
+        var onConfirmationApproveRequested: (() -> Unit)? = null
+
+        @Volatile
+        var onConfirmationNextRequested: (() -> Unit)? = null
+
+        @Volatile
+        var onConfirmationCancelRequested: (() -> Unit)? = null
 
         fun start(context: Context, returnToWakeWord: Boolean = false, wakePhrase: String = "Hey Gamma"): Boolean {
             return startCommandCapture(context, returnToWakeWord, wakePhrase)
@@ -547,6 +614,14 @@ class BudsAiVoiceService : Service() {
             if (!_state.value.isForegroundPromoted) return
             val intent = Intent(context, BudsAiVoiceService::class.java)
                 .setAction(ACTION_MARK_PROCESSING)
+            runCatching { context.startService(intent) }
+        }
+
+        fun enterConfirmationMode(context: Context, summary: String) {
+            if (!_state.value.isForegroundPromoted) return
+            val intent = Intent(context, BudsAiVoiceService::class.java)
+                .setAction(ACTION_ENTER_CONFIRMATION)
+                .putExtra(EXTRA_CONFIRMATION_SUMMARY, summary)
             runCatching { context.startService(intent) }
         }
 

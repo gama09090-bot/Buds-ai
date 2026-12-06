@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
+import com.example.budsai.core.command.FuzzyPhoneticMatcher
 import com.example.budsai.features.media.ActionOutcome
 
 data class InstalledAppInfo(
@@ -64,10 +65,17 @@ class AppLauncherEngine(context: Context) {
         return matchQuery(query, installedApps)
     }
 
+    fun findTopMatches(
+        query: String,
+        installedApps: List<InstalledAppInfo> = discoverLaunchableApps(),
+        limit: Int = 3
+    ): List<InstalledAppInfo> = rankTopMatches(query, installedApps, limit)
+
     companion object {
         private val companionPackageHints = mapOf(
             "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
             "youtube" to listOf("com.google.android.youtube"),
+            "newpipe" to listOf("org.schabi.newpipe", "org.schabi.newpipe.debug"),
             "instagram" to listOf("com.instagram.android"),
             "chrome" to listOf("com.android.chrome"),
             "spotify" to listOf("com.spotify.music"),
@@ -78,7 +86,8 @@ class AppLauncherEngine(context: Context) {
         )
 
         fun matchQuery(query: String, installedApps: List<InstalledAppInfo>): AppMatchResult {
-            val clean = query.trim().lowercase()
+            val clean = FuzzyPhoneticMatcher.applyPhoneticAndFuzzyRewrite(query.trim().lowercase())
+                .ifBlank { query.trim().lowercase() }
             if (clean.isEmpty()) return AppMatchResult.NotFound(query)
 
             installedApps.firstOrNull { it.normalizedLabel == clean }?.let {
@@ -98,11 +107,55 @@ class AppLauncherEngine(context: Context) {
             val contains = installedApps.filter {
                 it.normalizedLabel.contains(clean) || it.packageName.lowercase().contains(clean)
             }
+            if (contains.size == 1) return AppMatchResult.ExactMatch(contains.first())
+            if (contains.size > 1) return AppMatchResult.Ambiguous(contains.take(4))
+
+            // Fuzzy fallback across ANY installed app on the device (Levenshtein + token similarity)
+            val fuzzyRanked = rankTopMatches(clean, installedApps, limit = 4)
             return when {
-                contains.size == 1 -> AppMatchResult.ExactMatch(contains.first())
-                contains.size > 1 -> AppMatchResult.Ambiguous(contains.take(4))
+                fuzzyRanked.size == 1 -> AppMatchResult.ExactMatch(fuzzyRanked.first())
+                fuzzyRanked.size > 1 -> AppMatchResult.Ambiguous(fuzzyRanked)
                 else -> AppMatchResult.NotFound(query)
             }
+        }
+
+        fun rankTopMatches(
+            query: String,
+            installedApps: List<InstalledAppInfo>,
+            limit: Int = 3
+        ): List<InstalledAppInfo> {
+            val clean = FuzzyPhoneticMatcher.applyPhoneticAndFuzzyRewrite(query.trim().lowercase())
+                .ifBlank { query.trim().lowercase() }
+            if (clean.isEmpty()) return emptyList()
+            val queryTokens = clean.split(Regex("\\s+")).filter { it.length >= 2 }
+
+            return installedApps.mapNotNull { app ->
+                val label = app.normalizedLabel
+                val pkgTail = app.packageName.lowercase().substringAfterLast('.')
+                val score = when {
+                    label == clean -> 1.0f
+                    companionPackageHints[clean]?.contains(app.packageName) == true -> 0.99f
+                    label.startsWith(clean) -> 0.93f
+                    label.contains(clean) || pkgTail == clean -> 0.87f
+                    else -> {
+                        val fullSim = FuzzyPhoneticMatcher.similarity(clean, label)
+                        val pkgSim = FuzzyPhoneticMatcher.similarity(clean, pkgTail)
+                        val labelTokens = label.split(Regex("[\\s._-]+")).filter { it.isNotEmpty() }
+                        val tokenSim = if (queryTokens.isNotEmpty() && labelTokens.isNotEmpty()) {
+                            queryTokens.map { qt ->
+                                labelTokens.maxOf { lt -> FuzzyPhoneticMatcher.similarity(qt, lt) }
+                            }.average().toFloat()
+                        } else {
+                            0f
+                        }
+                        maxOf(fullSim, pkgSim * 0.95f, tokenSim * 0.92f)
+                    }
+                }
+                if (score >= 0.68f) app to score else null
+            }
+                .sortedByDescending { it.second }
+                .take(limit)
+                .map { it.first }
         }
     }
 
